@@ -1,0 +1,144 @@
+use std::os::raw::{c_char, c_double, c_int, c_uint, c_ulonglong};
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct CDisplaySpaceInfo {
+    pub display_uuid: [c_char; 96],
+    pub frame_x: c_double,
+    pub frame_y: c_double,
+    pub frame_w: c_double,
+    pub frame_h: c_double,
+    pub full_x: c_double,
+    pub full_y: c_double,
+    pub full_w: c_double,
+    pub full_h: c_double,
+    pub current_space_id: c_ulonglong,
+    pub space_count: c_int,
+    pub space_ids: [c_ulonglong; 24],
+}
+
+impl Default for CDisplaySpaceInfo {
+    fn default() -> Self {
+        unsafe { std::mem::zeroed() }
+    }
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct CWindowInfo {
+    pub win_id: c_uint,
+    pub pid: c_int,
+    pub x: c_double,
+    pub y: c_double,
+    pub w: c_double,
+    pub h: c_double,
+    pub space_id: c_ulonglong,
+    pub is_fullscreen: c_int,
+    pub is_ax_standard_on_current: c_int,
+    pub app_name: [c_char; 128],
+    pub bundle_id: [c_char; 160],
+    pub app_path: [c_char; 384],
+    pub title: [c_char; 256],
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct CFocusedWindowInfo {
+    pub found: c_int,
+    pub win_id: c_uint,
+    pub pid: c_int,
+    pub is_fullscreen: c_int,
+    pub x: c_double,
+    pub y: c_double,
+    pub w: c_double,
+    pub h: c_double,
+    pub screen_x: c_double,
+    pub screen_y: c_double,
+    pub screen_w: c_double,
+    pub screen_h: c_double,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct CRunningAppInfo {
+    pub pid: c_int,
+    pub is_hidden: c_int,
+    pub is_regular: c_int,
+    pub app_name: [c_char; 128],
+    pub bundle_id: [c_char; 160],
+    pub app_path: [c_char; 384],
+}
+
+#[repr(C)]
+pub struct CPaletteItem {
+    pub title: *const c_char,
+    pub subtitle: *const c_char,
+    pub badge: *const c_char,
+    pub app_path: *const c_char,
+}
+
+pub type HotkeyCallback = extern "C" fn(hotkey_id: c_uint);
+pub type LeftOptCallback = extern "C" fn(space_index_1based: c_int);
+pub type PaletteQueryCallback = extern "C" fn(query: *const c_char);
+pub type PaletteSelectCallback = extern "C" fn(row_index: c_int, cmd_held: c_int, alt_held: c_int);
+pub type UrlActionCallback = extern "C" fn(url_str: *const c_char);
+pub type MenuActionCallback = extern "C" fn(action_id: c_int, slot_or_idx: c_int);
+
+extern "C" {
+    pub fn ss_has_accessibility_permission(prompt: c_int) -> c_int;
+    pub fn ss_bridged_move_available() -> c_int;
+    pub fn ss_lock_mru_spaces_if_needed();
+
+    pub fn ss_list_displays_and_spaces(out_buf: *mut CDisplaySpaceInfo, max_count: c_int) -> c_int;
+    pub fn ss_list_all_windows(out_buf: *mut CWindowInfo, max_count: c_int) -> c_int;
+    pub fn ss_list_running_apps(out_buf: *mut CRunningAppInfo, max_count: c_int) -> c_int;
+    pub fn ss_focused_space_id() -> c_ulonglong;
+
+    pub fn ss_move_window_to_space(win_id: c_uint, space_id: c_ulonglong, timeout_ms: c_int) -> c_int;
+    pub fn ss_focus_space(space_id: c_ulonglong, space_index_1based: c_int, timeout_ms: c_int) -> c_int;
+    pub fn ss_trigger_native_space_shortcut(space_index_1based: c_int) -> c_int;
+
+    pub fn ss_get_focused_window(out: *mut CFocusedWindowInfo) -> c_int;
+    pub fn ss_set_window_frame_instant(pid: c_int, win_id: c_uint, x: c_double, y: c_double, w: c_double, h: c_double) -> c_int;
+    pub fn ss_set_window_fullscreen(pid: c_int, win_id: c_uint, fullscreen: c_int) -> c_int;
+    pub fn ss_focus_window(pid: c_int, win_id: c_uint) -> c_int;
+    pub fn ss_close_window(pid: c_int, win_id: c_uint) -> c_int;
+    pub fn ss_close_all_finder_windows() -> c_int;
+
+    pub fn ss_launch_or_unhide_app(bundle_id: *const c_char, app_path: *const c_char) -> c_int;
+    pub fn ss_send_cmd_n_to_pid(pid: c_int);
+    pub fn ss_hide_or_quit_app(pid: c_int, quit: c_int);
+
+    pub fn ss_clear_hotkeys();
+    pub fn ss_register_hotkey(hotkey_id: c_uint, key_code: c_uint, carbon_mods: c_uint) -> c_int;
+    pub fn ss_configure_left_opt_tap(enabled: c_int, max_spaces: c_int);
+
+    pub fn ss_show_toast(message: *const c_char, duration_sec: c_double);
+    pub fn ss_prompt_save_dialog(summary_body: *const c_char, out_name: *mut c_char, max_len: c_int) -> c_int;
+    pub fn ss_open_palette();
+    pub fn ss_close_palette();
+    pub fn ss_set_palette_items(items: *const CPaletteItem, count: c_int);
+
+    pub fn ss_set_menu_icon_visible(visible: c_int);
+    pub fn ss_update_menu_layouts(names: *const *const c_char, slots: *const c_int, count: c_int);
+    pub fn ss_open_file_in_editor(path: *const c_char);
+
+    pub fn ss_run_app(
+        on_hotkey: HotkeyCallback,
+        on_left_opt: LeftOptCallback,
+        on_palette_query: PaletteQueryCallback,
+        on_palette_select: PaletteSelectCallback,
+        on_url: UrlActionCallback,
+        on_menu: MenuActionCallback,
+    );
+    pub fn ss_quit_app();
+}
+
+pub fn c_buf_to_string(buf: &[c_char]) -> String {
+    let bytes: Vec<u8> = buf
+        .iter()
+        .take_while(|&&c| c != 0)
+        .map(|&c| c as u8)
+        .collect();
+    String::from_utf8_lossy(&bytes).into_owned()
+}

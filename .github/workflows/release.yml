@@ -1,0 +1,71 @@
+name: Release Universal macOS App
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v0.1.0)"
+        required: true
+        default: "v0.1.0"
+
+permissions:
+  contents: write
+
+jobs:
+  build-universal:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust targets (arm64 + x86_64)
+        run: |
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+
+      - name: Run unit tests
+        run: cargo test
+
+      - name: Build arm64 & x86_64 release binaries
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "13.0"
+        run: |
+          cargo build --release --target aarch64-apple-darwin
+          cargo build --release --target x86_64-apple-darwin
+          mkdir -p target/universal
+          lipo -create \
+            -output target/universal/spacesnap \
+            target/aarch64-apple-darwin/release/spacesnap \
+            target/x86_64-apple-darwin/release/spacesnap
+          file target/universal/spacesnap
+
+      - name: Package Universal .app, .zip, and .dmg
+        run: |
+          RAW_TAG="${GITHUB_REF_NAME}"
+          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
+            RAW_TAG="${{ inputs.tag }}"
+          fi
+          VER="${RAW_TAG#v}"
+          swift scripts/generate_icon.swift assets/AppIcon.icns
+          bash scripts/package.sh "$VER" universal target/universal/spacesnap
+
+      - name: Publish / Update GitHub Release Assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          RAW_TAG="${GITHUB_REF_NAME}"
+          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
+            RAW_TAG="${{ inputs.tag }}"
+          fi
+          if gh release view "$RAW_TAG" >/dev/null 2>&1; then
+            gh release upload "$RAW_TAG" dist/SpaceSnap-*-universal.dmg dist/SpaceSnap-*-universal.zip dist/SHA256SUMS-universal.txt --clobber
+          else
+            gh release create "$RAW_TAG" \
+              dist/SpaceSnap-*-universal.dmg \
+              dist/SpaceSnap-*-universal.zip \
+              dist/SHA256SUMS-universal.txt \
+              --title "SpaceSnap ${RAW_TAG}" \
+              --generate-notes
+          fi

@@ -1,0 +1,131 @@
+#ifndef MAC_BRIDGE_H
+#define MAC_BRIDGE_H
+
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct {
+    char display_uuid[96];
+    double frame_x;
+    double frame_y;
+    double frame_w;
+    double frame_h;
+    double full_x;
+    double full_y;
+    double full_w;
+    double full_h;
+    uint64_t current_space_id;
+    int32_t space_count;
+    uint64_t space_ids[24];
+} CDisplaySpaceInfo;
+
+typedef struct {
+    uint32_t win_id;
+    int32_t pid;
+    double x;
+    double y;
+    double w;
+    double h;
+    uint64_t space_id;
+    int32_t is_fullscreen;
+    int32_t is_ax_standard_on_current;
+    char app_name[128];
+    char bundle_id[160];
+    char app_path[384];
+    char title[256];
+} CWindowInfo;
+
+typedef struct {
+    int32_t found;
+    uint32_t win_id;
+    int32_t pid;
+    int32_t is_fullscreen;
+    double x;
+    double y;
+    double w;
+    double h;
+    double screen_x;
+    double screen_y;
+    double screen_w;
+    double screen_h;
+} CFocusedWindowInfo;
+
+typedef struct {
+    int32_t pid;
+    int32_t is_hidden;
+    int32_t is_regular;
+    char app_name[128];
+    char bundle_id[160];
+    char app_path[384];
+} CRunningAppInfo;
+
+typedef struct {
+    const char *title;
+    const char *subtitle;
+    const char *badge;
+    const char *app_path;
+} CPaletteItem;
+
+typedef void (*HotkeyCallback)(uint32_t hotkey_id);
+typedef void (*LeftOptCallback)(int32_t space_index_1based);
+typedef void (*PaletteQueryCallback)(const char *query);
+typedef void (*PaletteSelectCallback)(int32_t row_index, int32_t cmd_held, int32_t alt_held);
+typedef void (*UrlActionCallback)(const char *url_str);
+typedef void (*MenuActionCallback)(int32_t action_id, int32_t slot_or_idx);
+
+int32_t ss_has_accessibility_permission(int32_t prompt);
+int32_t ss_bridged_move_available(void);
+void ss_lock_mru_spaces_if_needed(void);
+
+int32_t ss_list_displays_and_spaces(CDisplaySpaceInfo *out_buf, int32_t max_count);
+int32_t ss_list_all_windows(CWindowInfo *out_buf, int32_t max_count);
+int32_t ss_list_running_apps(CRunningAppInfo *out_buf, int32_t max_count);
+uint64_t ss_focused_space_id(void);
+
+int32_t ss_move_window_to_space(uint32_t win_id, uint64_t space_id, int32_t timeout_ms);
+int32_t ss_focus_space(uint64_t space_id, int32_t space_index_1based, int32_t timeout_ms);
+int32_t ss_trigger_native_space_shortcut(int32_t space_index_1based);
+
+int32_t ss_get_focused_window(CFocusedWindowInfo *out);
+int32_t ss_set_window_frame_instant(int32_t pid, uint32_t win_id, double x, double y, double w, double h);
+int32_t ss_set_window_fullscreen(int32_t pid, uint32_t win_id, int32_t fullscreen);
+int32_t ss_focus_window(int32_t pid, uint32_t win_id);
+int32_t ss_close_window(int32_t pid, uint32_t win_id);
+int32_t ss_close_all_finder_windows(void);
+
+int32_t ss_launch_or_unhide_app(const char *bundle_id, const char *app_path);
+void ss_send_cmd_n_to_pid(int32_t pid);
+void ss_hide_or_quit_app(int32_t pid, int32_t quit);
+
+void ss_clear_hotkeys(void);
+int32_t ss_register_hotkey(uint32_t hotkey_id, uint32_t key_code, uint32_t carbon_mods);
+void ss_configure_left_opt_tap(int32_t enabled, int32_t max_spaces);
+
+void ss_show_toast(const char *message, double duration_sec);
+int32_t ss_prompt_save_dialog(const char *summary_body, char *out_name, int32_t max_len);
+void ss_open_palette(void);
+void ss_close_palette(void);
+void ss_set_palette_items(const CPaletteItem *items, int32_t count);
+
+void ss_set_menu_icon_visible(int32_t visible);
+void ss_update_menu_layouts(const char *const *names, const int32_t *slots, int32_t count);
+void ss_open_file_in_editor(const char *path);
+
+void ss_run_app(
+    HotkeyCallback on_hotkey,
+    LeftOptCallback on_left_opt,
+    PaletteQueryCallback on_palette_query,
+    PaletteSelectCallback on_palette_select,
+    UrlActionCallback on_url,
+    MenuActionCallback on_menu
+);
+void ss_quit_app(void);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif
