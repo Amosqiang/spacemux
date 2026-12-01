@@ -26,10 +26,12 @@ open -a Spacemux
 - **Exact Multi-Space Session Snapshots & Z-Order Restore**:
   - Captures every window across all displays & Spaces along with its **exact WindowServer front-to-back stacking order (`zIndex`)**.
   - When restoring (even if 3 maximized apps overlap on Space 3), parallel per-PID resizing + deterministic bottom-to-top stacking ensures the exact same top app stays on top on both the current Space and background Spaces.
-- **Native Menu Bar + Graphical Settings & Shortcut Recorder**:
-  - Clean macOS Menu Bar icon (with `Launch at Login` toggle, `Hide Menu Bar Icon`, and `Settings & Shortcuts…`).
+- **Native Menu Bar + 4-Tab Settings (`中文` / `English` Switch) & Shortcut Recorder**:
+  - Pure Chinese or pure English UI switchable in 1 click from the Menu Bar or Settings (zero mixed bilingual clutter).
+  - Dedicated **Sessions / 会话管理** tab in Settings to inspect, attach, or delete saved desktop sessions with 1 click.
+  - Clean macOS Menu Bar icon (with `Launch at Login`, `Delete Session` submenu, `Hide Menu Bar Icon`, and `Settings & Shortcuts…`).
   - Reopening `Spacemux.app` anytime opens the Settings window even if you hid the menu bar icon.
-  - Click any shortcut button in Settings to record a new key combo immediately — zero manual TOML editing required.
+  - High-contrast dark HUD Session Palette (`⌃⌥⌘W`) with `⌘⌫` / `⌥↩` keyboard delete, inline row `Delete` buttons, and `⌃⌥⌘D` dedicated Delete Session shortcut.
 - **Quick Launch (`⌥⌘W` Finder + `⌘L` App Library + Custom Apps/Folders)**:
   - `⌥⌘W`: Opens/focuses Finder (`~/Downloads`) right on your **current Space** without jumping you away to another Space.
   - `⌘L`: Toggles macOS native **App Library** (`/System/Applications/Apps.app`, auto-fallback `Launchpad.app`).
@@ -72,8 +74,9 @@ No heavy MCP setup required. Tell Claude Code, Antigravity, Cursor, or Codex:
 
 | Shortcut | Action |
 | :--- | :--- |
-| `⌃⌥⌘W` | Open frosted-glass Session & Command Palette |
+| `⌃⌥⌘W` | Open high-contrast Session & Command Palette (`⌘⌫` deletes selected session) |
 | `⌃⌥⌘S` | Save / preview current multi-Space session |
+| `⌃⌥⌘D` | Open Delete Session palette |
 | `⌃⌥⌘1..9` | Instant attach saved session slots `1..9` |
 | `⌥⌘R` | Quick Add to Apple Reminders (EventKit `<2ms`) |
 | `⌥⌘W` | Open / focus Finder (`~/Downloads`) on current Space |

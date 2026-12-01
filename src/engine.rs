@@ -2,7 +2,7 @@ use crate::config::{Config, OtherAppsAction};
 use crate::ffi::*;
 use crate::snap::{SnapAction, SnapState};
 use crate::store::{
-    now_iso_utc, summarize_snapshot, ActiveSpaceRef, DisplayRecord, LayoutSnapshot, Rect,
+    now_iso_utc, summarize_snapshot_i18n, ActiveSpaceRef, DisplayRecord, LayoutSnapshot, Rect,
     WindowEntry,
 };
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -651,17 +651,33 @@ pub fn restore_snapshot(layout: &LayoutSnapshot, cfg: &Config, config_dir: &Path
     Ok(elapsed_ms)
 }
 
-pub fn interactive_save_prompt(snap: &LayoutSnapshot) -> Option<String> {
-    let summary = summarize_snapshot(snap, false);
-    let body = format!(
-        "Captured {} windows across {} display(s):\n\n{}\n\nEnter session name (existing name overwrites & auto-backs up; new name gets next shortcut slot):",
-        snap.windows.len(),
-        snap.monitor_count,
-        summary
-    );
+pub fn interactive_save_prompt(snap: &LayoutSnapshot, is_zh: bool) -> Option<String> {
+    let summary = summarize_snapshot_i18n(snap, false, is_zh);
+    let body = if is_zh {
+        format!(
+            "已捕获 {} 台显示器上的 {} 个窗口：\n\n{}\n\n请输入会话名称（重名将自动备份并覆盖，新名称将自动分配下一个快捷键槽位）：",
+            snap.monitor_count,
+            snap.windows.len(),
+            summary
+        )
+    } else {
+        format!(
+            "Captured {} windows across {} display(s):\n\n{}\n\nEnter session name (existing name overwrites & auto-backs up; new name gets next shortcut slot):",
+            snap.windows.len(),
+            snap.monitor_count,
+            summary
+        )
+    };
     let c_body = CString::new(body).ok()?;
     let mut buf = vec![0i8; 256];
-    let ok = unsafe { ss_prompt_save_dialog(c_body.as_ptr(), buf.as_mut_ptr(), buf.len() as i32) };
+    let ok = unsafe {
+        ss_prompt_save_dialog(
+            c_body.as_ptr(),
+            if is_zh { 1 } else { 0 },
+            buf.as_mut_ptr(),
+            buf.len() as i32,
+        )
+    };
     if ok == 0 {
         return None;
     }

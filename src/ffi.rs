@@ -75,6 +75,24 @@ pub struct CPaletteItem {
     pub subtitle: *const c_char,
     pub badge: *const c_char,
     pub app_path: *const c_char,
+    pub can_delete: c_int,
+    pub is_destructive: c_int,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct CSessionEntry {
+    pub name: [c_char; 96],
+    pub slot_badge: [c_char; 32],
+    pub summary: [c_char; 256],
+    pub slot: c_int,
+    pub window_count: c_int,
+}
+
+impl Default for CSessionEntry {
+    fn default() -> Self {
+        unsafe { std::mem::zeroed() }
+    }
 }
 
 #[repr(C)]
@@ -95,6 +113,7 @@ impl Default for CQuickLaunchEntry {
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct CSettingsModel {
+    pub language: c_int,
     pub auto_launch: c_int,
     pub show_menu_icon: c_int,
     pub other_apps_mode: c_int,
@@ -107,6 +126,7 @@ pub struct CSettingsModel {
     pub layout_mods: [c_char; 64],
     pub palette_combo: [c_char; 64],
     pub save_combo: [c_char; 64],
+    pub delete_combo: [c_char; 64],
     pub reload_combo: [c_char; 64],
     pub reminder_combo: [c_char; 64],
 
@@ -121,6 +141,8 @@ pub struct CSettingsModel {
     pub config_dir: [c_char; 384],
     pub quick_launch_count: c_int,
     pub quick_launch: [CQuickLaunchEntry; 16],
+    pub session_count: c_int,
+    pub sessions: [CSessionEntry; 64],
 }
 
 impl Default for CSettingsModel {
@@ -133,10 +155,13 @@ pub type HotkeyCallback = extern "C" fn(hotkey_id: c_uint);
 pub type LeftOptCallback = extern "C" fn(space_index_1based: c_int);
 pub type PaletteQueryCallback = extern "C" fn(query: *const c_char);
 pub type PaletteSelectCallback = extern "C" fn(row_index: c_int, cmd_held: c_int, alt_held: c_int);
+pub type PaletteDeleteCallback = extern "C" fn(row_index: c_int, current_query: *const c_char);
 pub type UrlActionCallback = extern "C" fn(url_str: *const c_char);
 pub type MenuActionCallback = extern "C" fn(action_id: c_int, slot_or_idx: c_int);
 pub type SettingsSaveCallback = extern "C" fn(model: *const CSettingsModel);
 pub type SettingsRecordingCallback = extern "C" fn(is_recording: c_int);
+pub type SessionActionCallback = extern "C" fn(action_id: c_int, session_name: *const c_char);
+pub type LanguageChangeCallback = extern "C" fn(language: c_int);
 
 extern "C" {
     pub fn ss_has_accessibility_permission(prompt: c_int) -> c_int;
@@ -178,20 +203,23 @@ extern "C" {
     pub fn ss_configure_left_opt_tap(enabled: c_int, max_spaces: c_int);
 
     pub fn ss_show_toast(message: *const c_char, duration_sec: c_double);
-    pub fn ss_prompt_save_dialog(summary_body: *const c_char, out_name: *mut c_char, max_len: c_int) -> c_int;
+    pub fn ss_prompt_save_dialog(summary_body: *const c_char, is_zh: c_int, out_name: *mut c_char, max_len: c_int) -> c_int;
+    pub fn ss_set_ui_language(is_zh: c_int);
     pub fn ss_open_palette();
     pub fn ss_open_palette_with_query(initial_query: *const c_char);
     pub fn ss_close_palette();
-    pub fn ss_set_palette_items(items: *const CPaletteItem, count: c_int);
+    pub fn ss_set_palette_items(items: *const CPaletteItem, count: c_int, preferred_row: c_int);
 
     pub fn ss_set_menu_icon_visible(visible: c_int);
     pub fn ss_update_menu_state(
+        is_zh: c_int,
         auto_launch: c_int,
         names: *const *const c_char,
         slots: *const c_int,
         count: c_int,
     );
     pub fn ss_open_settings(model: *const CSettingsModel);
+    pub fn ss_refresh_settings_sessions(model: *const CSettingsModel);
     pub fn ss_open_file_in_editor(path: *const c_char);
 
     pub fn ss_run_app(
@@ -199,10 +227,13 @@ extern "C" {
         on_left_opt: LeftOptCallback,
         on_palette_query: PaletteQueryCallback,
         on_palette_select: PaletteSelectCallback,
+        on_palette_delete: PaletteDeleteCallback,
         on_url: UrlActionCallback,
         on_menu: MenuActionCallback,
         on_settings_save: SettingsSaveCallback,
         on_settings_recording: SettingsRecordingCallback,
+        on_session_action: SessionActionCallback,
+        on_language_change: LanguageChangeCallback,
     );
     pub fn ss_quit_app();
 }

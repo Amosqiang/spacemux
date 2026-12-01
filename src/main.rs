@@ -9,15 +9,19 @@ mod snap;
 mod store;
 
 use autolaunch::sync_auto_launch;
-use config::{default_config_dir, default_config_template, Config, OtherAppsAction, QuickLaunchItem};
+use config::{
+    default_config_dir, default_config_template, Config, OtherAppsAction, QuickLaunchItem,
+    UiLanguage,
+};
 use engine::{
     append_log, capture_snapshot, interactive_save_prompt, perform_snap, read_live_displays,
     read_live_windows, restore_snapshot, show_toast,
 };
 use ffi::*;
-use fuzzy::{build_palette_rows, PaletteAction, PaletteRow};
+use fuzzy::{build_palette_rows_i18n, PaletteAction, PaletteRow};
 use keycodes::{
-    combo_to_string, mac_keycode, parse_carbon_mods, parse_combo, pretty_combo, string_to_combo,
+    combo_to_string, mac_keycode, parse_carbon_mods, parse_combo, pretty_combo, pretty_mods,
+    string_to_combo,
 };
 use reminder::parse_reminder_input;
 use snap::{SnapAction, SnapState};
@@ -27,12 +31,13 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
-use store::{summarize_snapshot, LayoutStore, LayoutStoreData};
+use store::{summarize_snapshot, summarize_snapshot_i18n, LayoutStore, LayoutStoreData};
 
 const HK_SAVE: u32 = 1;
 const HK_PALETTE: u32 = 2;
 const HK_RELOAD: u32 = 3;
 const HK_REMINDER: u32 = 4;
+const HK_DELETE: u32 = 5;
 const HK_SLOT_BASE: u32 = 10; // 11..19 -> slots 1..9
 const HK_SNAP_LEFT: u32 = 30;
 const HK_SNAP_RIGHT: u32 = 31;
@@ -49,6 +54,7 @@ struct AppRuntime {
     store: LayoutStore,
     snap_state: SnapState,
     palette_rows: Vec<PaletteRow>,
+    last_palette_query: String,
     menu_visible: bool,
 }
 
@@ -64,6 +70,10 @@ where
     Some(f(&mut guard))
 }
 
+fn is_zh_ui() -> bool {
+    with_runtime(|rt| rt.cfg.language.is_zh()).unwrap_or(true)
+}
+
 fn register_all_hotkeys(rt: &AppRuntime) {
     unsafe { ss_clear_hotkeys() };
 
@@ -72,6 +82,9 @@ fn register_all_hotkeys(rt: &AppRuntime) {
     }
     if let Some((kc, mods)) = parse_combo(&rt.cfg.hotkeys.effective_palette()) {
         unsafe { ss_register_hotkey(HK_PALETTE, kc, mods) };
+    }
+    if let Some((kc, mods)) = parse_combo(&rt.cfg.hotkeys.effective_delete()) {
+        unsafe { ss_register_hotkey(HK_DELETE, kc, mods) };
     }
     if let Some((kc, mods)) = parse_combo(&rt.cfg.hotkeys.effective_reload()) {
         unsafe { ss_register_hotkey(HK_RELOAD, kc, mods) };
@@ -122,6 +135,7 @@ fn register_all_hotkeys(rt: &AppRuntime) {
 }
 
 fn refresh_menu_bar(rt: &AppRuntime) {
+    let is_zh = if rt.cfg.language.is_zh() { 1 } else { 0 };
     unsafe { ss_set_menu_icon_visible(if rt.menu_visible { 1 } else { 0 }) };
     if !rt.menu_visible {
         return;
@@ -138,6 +152,7 @@ fn refresh_menu_bar(rt: &AppRuntime) {
         .collect();
     unsafe {
         ss_update_menu_state(
+            is_zh,
             if rt.cfg.auto_launch { 1 } else { 0 },
             ptrs.as_ptr(),
             slots.as_ptr(),
@@ -148,6 +163,8 @@ fn refresh_menu_bar(rt: &AppRuntime) {
 
 fn build_c_settings_model(rt: &AppRuntime) -> CSettingsModel {
     let mut m = CSettingsModel::default();
+    let is_zh = rt.cfg.language.is_zh();
+    m.language = if is_zh { 0 } else { 1 };
     m.auto_launch = if rt.cfg.auto_launch { 1 } else { 0 };
     m.show_menu_icon = if rt.menu_visible { 1 } else { 0 };
     m.other_apps_mode = match rt.cfg.other_apps_action {
@@ -164,6 +181,7 @@ fn build_c_settings_model(rt: &AppRuntime) -> CSettingsModel {
     write_str_to_c_buf(&mut m.layout_mods, &combo_to_string(&rt.cfg.hotkeys.layout_mods));
     write_str_to_c_buf(&mut m.palette_combo, &combo_to_string(&rt.cfg.hotkeys.effective_palette()));
     write_str_to_c_buf(&mut m.save_combo, &combo_to_string(&rt.cfg.hotkeys.effective_save()));
+    write_str_to_c_buf(&mut m.delete_combo, &combo_to_string(&rt.cfg.hotkeys.effective_delete()));
     write_str_to_c_buf(&mut m.reload_combo, &combo_to_string(&rt.cfg.hotkeys.effective_reload()));
     write_str_to_c_buf(&mut m.reminder_combo, &combo_to_string(&rt.cfg.hotkeys.effective_reminder()));
 
@@ -187,7 +205,36 @@ fn build_c_settings_model(rt: &AppRuntime) -> CSettingsModel {
         qcount += 1;
     }
     m.quick_launch_count = qcount as c_int;
+
+    let mods_pretty = pretty_mods(&rt.cfg.hotkeys.layout_mods);
+    let sessions = rt.store.sorted_list();
+    let mut scount = 0usize;
+    for s in sessions.iter().take(64) {
+        let dst = &mut m.sessions[scount];
+        write_str_to_c_buf(&mut dst.name, &s.name);
+        let badge = s
+            .slot
+            .map(|n| format!("{}{}", mods_pretty, n))
+            .unwrap_or_default();
+        write_str_to_c_buf(&mut dst.slot_badge, &badge);
+        let sum = summarize_snapshot_i18n(s, true, is_zh);
+        let full_sum = if is_zh {
+            format!("{} 个窗口 · {}", s.windows.len(), sum)
+        } else {
+            format!("{} windows · {}", s.windows.len(), sum)
+        };
+        write_str_to_c_buf(&mut dst.summary, &full_sum);
+        dst.slot = s.slot.map(|n| n as c_int).unwrap_or(0);
+        dst.window_count = s.windows.len() as c_int;
+        scount += 1;
+    }
+    m.session_count = scount as c_int;
     m
+}
+
+fn refresh_settings_sessions(rt: &AppRuntime) {
+    let model = build_c_settings_model(rt);
+    unsafe { ss_refresh_settings_sessions(&model) };
 }
 
 fn do_open_settings() {
@@ -196,7 +243,7 @@ fn do_open_settings() {
     }
 }
 
-fn push_palette_rows_to_ui(rows: &[PaletteRow]) {
+fn push_palette_rows_to_ui(rows: &[PaletteRow], preferred_row: c_int) {
     let c_titles: Vec<CString> = rows
         .iter()
         .map(|r| CString::new(r.title.as_str()).unwrap_or_default())
@@ -220,19 +267,33 @@ fn push_palette_rows_to_ui(rows: &[PaletteRow]) {
             subtitle: c_subs[i].as_ptr(),
             badge: c_badges[i].as_ptr(),
             app_path: c_paths[i].as_ptr(),
+            can_delete: if rows[i].can_delete { 1 } else { 0 },
+            is_destructive: if rows[i].is_destructive { 1 } else { 0 },
         })
         .collect();
 
     unsafe {
-        ss_set_palette_items(items.as_ptr(), items.len() as c_int);
+        ss_set_palette_items(items.as_ptr(), items.len() as c_int, preferred_row);
     }
+}
+
+fn rebuild_and_push_palette(rt: &mut AppRuntime, query: &str, preferred_row: c_int) {
+    rt.last_palette_query = query.to_string();
+    let layouts = rt.store.sorted_list();
+    let mods_pretty = pretty_mods(&rt.cfg.hotkeys.layout_mods);
+    rt.palette_rows = build_palette_rows_i18n(
+        &layouts,
+        query,
+        rt.menu_visible,
+        &mods_pretty,
+        rt.cfg.language.is_zh(),
+    );
+    push_palette_rows_to_ui(&rt.palette_rows, preferred_row);
 }
 
 fn open_palette_prefilled(initial: &str) {
     with_runtime(|rt| {
-        let layouts = rt.store.sorted_list();
-        rt.palette_rows = build_palette_rows(&layouts, initial, rt.menu_visible);
-        push_palette_rows_to_ui(&rt.palette_rows);
+        rebuild_and_push_palette(rt, initial, 0);
     });
     if initial.is_empty() {
         unsafe { ss_open_palette() };
@@ -284,48 +345,65 @@ fn do_save_by_name(name: &str) {
         let count = snap.windows.len();
         let (slot, over) = rt.store.upsert(name, snap, rt.cfg.hotkeys.max_slots)?;
         refresh_menu_bar(rt);
-        Ok::<_, String>((count, slot, over))
+        refresh_settings_sessions(rt);
+        Ok::<_, String>((count, slot, over, rt.cfg.language.is_zh(), pretty_mods(&rt.cfg.hotkeys.layout_mods)))
     });
 
     match res {
-        Some(Ok((count, slot, over))) => {
+        Some(Ok((count, slot, over, zh, mods))) => {
             let slot_hint = slot
-                .map(|s| format!(" [\u{2303}\u{2325}\u{2318}{}]", s))
+                .map(|s| format!(" [{}{}]", mods, s))
                 .unwrap_or_default();
-            let verb = if over { "Updated" } else { "Saved" };
-            show_toast(&format!("\u{2713} {} \"{}\"{} ({} windows)", verb, name, slot_hint, count), 2.4);
+            if zh {
+                let verb = if over { "已更新会话" } else { "已保存会话" };
+                show_toast(&format!("\u{2713} {}「{}」{} ({} 个窗口)", verb, name, slot_hint, count), 2.4);
+            } else {
+                let verb = if over { "Updated" } else { "Saved" };
+                show_toast(&format!("\u{2713} {} \"{}\"{} ({} windows)", verb, name, slot_hint, count), 2.4);
+            }
         }
-        Some(Err(e)) => show_toast(&format!("Save failed: {}", e), 2.8),
+        Some(Err(e)) => {
+            let zh = is_zh_ui();
+            show_toast(&if zh { format!("保存失败: {}", e) } else { format!("Save failed: {}", e) }, 2.8);
+        }
         None => {}
     }
 }
 
 fn do_save_interactive() {
+    let zh = is_zh_ui();
     let snap_res = with_runtime(|rt| capture_snapshot(&rt.cfg));
     let Some(Ok(snap)) = snap_res else {
-        show_toast("Failed to capture current session", 2.5);
+        show_toast(if zh { "捕获当前桌面会话失败" } else { "Failed to capture current session" }, 2.5);
         return;
     };
-    if let Some(name) = interactive_save_prompt(&snap) {
+    if let Some(name) = interactive_save_prompt(&snap, zh) {
         let res = with_runtime(|rt| {
             let count = snap.windows.len();
             let (slot, over) = rt.store.upsert(&name, snap, rt.cfg.hotkeys.max_slots)?;
             refresh_menu_bar(rt);
-            Ok::<_, String>((count, slot, over))
+            refresh_settings_sessions(rt);
+            Ok::<_, String>((count, slot, over, rt.cfg.language.is_zh(), pretty_mods(&rt.cfg.hotkeys.layout_mods)))
         });
-        if let Some(Ok((count, slot, over))) = res {
+        if let Some(Ok((count, slot, over, zh_now, mods))) = res {
             let slot_hint = slot
-                .map(|s| format!(" [\u{2303}\u{2325}\u{2318}{}]", s))
+                .map(|s| format!(" [{}{}]", mods, s))
                 .unwrap_or_default();
-            let verb = if over { "Updated" } else { "Saved" };
-            show_toast(&format!("\u{2713} {} \"{}\"{} ({} windows)", verb, name, slot_hint, count), 2.4);
+            if zh_now {
+                let verb = if over { "已更新会话" } else { "已保存会话" };
+                show_toast(&format!("\u{2713} {}「{}」{} ({} 个窗口)", verb, name, slot_hint, count), 2.4);
+            } else {
+                let verb = if over { "Updated" } else { "Saved" };
+                show_toast(&format!("\u{2713} {} \"{}\"{} ({} windows)", verb, name, slot_hint, count), 2.4);
+            }
         }
     }
 }
 
 fn do_restore_layout(layout: store::LayoutSnapshot) {
+    let zh = is_zh_ui();
     if RESTORE_BUSY.swap(true, Ordering::SeqCst) {
-        show_toast("Session switch already in progress…", 1.2);
+        show_toast(if zh { "正在切换桌面会话…" } else { "Session switch already in progress…" }, 1.2);
         return;
     }
     let Some((cfg, dir)) = with_runtime(|rt| (rt.cfg.clone(), rt.config_dir.clone())) else {
@@ -333,18 +411,83 @@ fn do_restore_layout(layout: store::LayoutSnapshot) {
         return;
     };
 
-    show_toast(&format!("Attaching session \"{}\"…", layout.name), 1.0);
+    show_toast(
+        &if zh {
+            format!("正在切换到会话「{}」…", layout.name)
+        } else {
+            format!("Attaching session \"{}\"…", layout.name)
+        },
+        1.0,
+    );
     let res = restore_snapshot(&layout, &cfg, &dir);
     RESTORE_BUSY.store(false, Ordering::SeqCst);
 
     match res {
-        Ok(ms) => show_toast(&format!("\u{2713} \"{}\" · {} ms", layout.name, ms), 1.8),
-        Err(e) => show_toast(&format!("Restore error: {}", e), 3.0),
+        Ok(ms) => show_toast(
+            &if zh {
+                format!("\u{2713} 已切换到「{}」· {} ms", layout.name, ms)
+            } else {
+                format!("\u{2713} \"{}\" · {} ms", layout.name, ms)
+            },
+            1.8,
+        ),
+        Err(e) => show_toast(
+            &if zh {
+                format!("恢复失败: {}", e)
+            } else {
+                format!("Restore error: {}", e)
+            },
+            3.0,
+        ),
+    }
+}
+
+fn do_delete_session_by_name(name: &str) -> Option<(String, bool)> {
+    let res = with_runtime(|rt| {
+        let out = rt.store.delete(name)?;
+        refresh_menu_bar(rt);
+        refresh_settings_sessions(rt);
+        Ok::<_, String>((out, rt.cfg.language.is_zh()))
+    });
+    if let Some(Ok((Some((deleted_name, _)), zh))) = res {
+        show_toast(
+            &if zh {
+                format!("\u{2713} 已删除会话「{}」", deleted_name)
+            } else {
+                format!("\u{2713} Deleted session \"{}\"", deleted_name)
+            },
+            2.0,
+        );
+        return Some((deleted_name, zh));
+    }
+    None
+}
+
+fn do_set_language(lang: UiLanguage, show_notice: bool) {
+    with_runtime(|rt| {
+        rt.cfg.language = lang;
+        let _ = rt.cfg.save_to_dir(&rt.config_dir);
+        let is_zh = if lang.is_zh() { 1 } else { 0 };
+        unsafe { ss_set_ui_language(is_zh) };
+        refresh_menu_bar(rt);
+        refresh_settings_sessions(rt);
+        let q = rt.last_palette_query.clone();
+        rebuild_and_push_palette(rt, &q, 0);
+    });
+    if show_notice {
+        show_toast(
+            if lang.is_zh() {
+                "\u{2713} 已切换界面语言为中文"
+            } else {
+                "\u{2713} Switched UI language to English"
+            },
+            1.8,
+        );
     }
 }
 
 fn do_reload() {
-    with_runtime(|rt| {
+    let zh = with_runtime(|rt| {
         rt.cfg = Config::load_or_create(&rt.config_dir);
         rt.store = LayoutStore::new(rt.config_dir.clone(), rt.cfg.max_backups);
         rt.menu_visible = rt.cfg.show_menu_icon;
@@ -352,16 +495,28 @@ fn do_reload() {
             unsafe { ss_lock_mru_spaces_if_needed() };
         }
         sync_auto_launch(rt.cfg.auto_launch);
+        unsafe { ss_set_ui_language(if rt.cfg.language.is_zh() { 1 } else { 0 }) };
         register_all_hotkeys(rt);
         refresh_menu_bar(rt);
-    });
-    show_toast("\u{2713} Spacemux configuration reloaded", 1.6);
+        refresh_settings_sessions(rt);
+        rt.cfg.language.is_zh()
+    })
+    .unwrap_or(true);
+    show_toast(
+        if zh {
+            "\u{2713} 已重新加载 Spacemux 配置"
+        } else {
+            "\u{2713} Spacemux configuration reloaded"
+        },
+        1.6,
+    );
 }
 
 extern "C" fn on_hotkey(hotkey_id: c_uint) {
     match hotkey_id {
         HK_SAVE => do_save_interactive(),
         HK_PALETTE => open_palette_prefilled(""),
+        HK_DELETE => open_palette_prefilled("del "),
         HK_RELOAD => do_reload(),
         HK_REMINDER => open_palette_prefilled("r "),
         id if (HK_SLOT_BASE + 1..=HK_SLOT_BASE + 9).contains(&id) => {
@@ -370,8 +525,13 @@ extern "C" fn on_hotkey(hotkey_id: c_uint) {
             if let Some(layout) = found {
                 do_restore_layout(layout);
             } else {
+                let zh = is_zh_ui();
                 show_toast(
-                    &format!("Slot {} is empty — press \u{2303}\u{2325}\u{2318}W to save a session", slot),
+                    &if zh {
+                        format!("槽位 {} 为空 — 按 \u{2303}\u{2325}\u{2318}S 保存当前桌面会话", slot)
+                    } else {
+                        format!("Slot {} is empty — press \u{2303}\u{2325}\u{2318}S to save a session", slot)
+                    },
                     2.2,
                 );
             }
@@ -432,10 +592,33 @@ extern "C" fn on_palette_query(q_ptr: *const c_char) {
         unsafe { CStr::from_ptr(q_ptr) }.to_string_lossy().into_owned()
     };
     with_runtime(|rt| {
-        let layouts = rt.store.sorted_list();
-        rt.palette_rows = build_palette_rows(&layouts, &query, rt.menu_visible);
-        push_palette_rows_to_ui(&rt.palette_rows);
+        rebuild_and_push_palette(rt, &query, 0);
     });
+}
+
+extern "C" fn on_palette_delete(row_idx: c_int, q_ptr: *const c_char) {
+    let query = if q_ptr.is_null() {
+        String::new()
+    } else {
+        unsafe { CStr::from_ptr(q_ptr) }.to_string_lossy().into_owned()
+    };
+    let target_name = with_runtime(|rt| {
+        if row_idx < 0 || (row_idx as usize) >= rt.palette_rows.len() {
+            return None;
+        }
+        match &rt.palette_rows[row_idx as usize].action {
+            PaletteAction::RestoreLayout(n) | PaletteAction::DeleteDirect(n) => Some(n.clone()),
+            _ => None,
+        }
+    })
+    .flatten();
+
+    if let Some(name) = target_name {
+        let _ = do_delete_session_by_name(&name);
+        with_runtime(|rt| {
+            rebuild_and_push_palette(rt, &query, row_idx);
+        });
+    }
 }
 
 extern "C" fn on_palette_select(row_idx: c_int, cmd_held: c_int, alt_held: c_int) {
@@ -456,14 +639,7 @@ extern "C" fn on_palette_select(row_idx: c_int, cmd_held: c_int, alt_held: c_int
             if cmd_held != 0 {
                 do_save_by_name(&name);
             } else if alt_held != 0 {
-                let res = with_runtime(|rt| {
-                    let out = rt.store.delete(&name)?;
-                    refresh_menu_bar(rt);
-                    Ok::<_, String>(out)
-                });
-                if let Some(Ok(Some((k, _)))) = res {
-                    show_toast(&format!("Deleted session \"{}\"", k), 2.0);
-                }
+                let _ = do_delete_session_by_name(&name);
             } else if let Some(layout) = with_runtime(|rt| rt.store.find_by_name(&name)).flatten() {
                 do_restore_layout(layout);
             }
@@ -471,32 +647,35 @@ extern "C" fn on_palette_select(row_idx: c_int, cmd_held: c_int, alt_held: c_int
         PaletteAction::SaveDirect(name) => do_save_by_name(&name),
         PaletteAction::SaveInteractive => do_save_interactive(),
         PaletteAction::DeleteDirect(name) => {
-            let res = with_runtime(|rt| {
-                let out = rt.store.delete(&name)?;
-                refresh_menu_bar(rt);
-                Ok::<_, String>(out)
-            });
-            if let Some(Ok(Some((k, _)))) = res {
-                show_toast(&format!("Deleted session \"{}\"", k), 2.0);
-            }
+            let _ = do_delete_session_by_name(&name);
         }
         PaletteAction::AddReminder(raw_body) => match do_add_reminder_raw(&raw_body) {
             Ok(msg) => show_toast(&msg, 2.4),
             Err(e) => show_toast(&format!("Reminder error: {}", e), 3.2),
         },
         PaletteAction::OpenSettings => do_open_settings(),
+        PaletteAction::ToggleLanguage => {
+            let next = if is_zh_ui() { UiLanguage::En } else { UiLanguage::Zh };
+            do_set_language(next, true);
+        }
         PaletteAction::ToggleMenuIcon => {
-            let vis = with_runtime(|rt| {
+            let (vis, zh) = with_runtime(|rt| {
                 rt.menu_visible = !rt.menu_visible;
                 rt.cfg.show_menu_icon = rt.menu_visible;
                 let _ = rt.cfg.save_to_dir(&rt.config_dir);
                 refresh_menu_bar(rt);
-                rt.menu_visible
+                (rt.menu_visible, rt.cfg.language.is_zh())
             })
-            .unwrap_or(false);
+            .unwrap_or((false, true));
             show_toast(
-                if vis {
-                    "Menu bar icon enabled"
+                if zh {
+                    if vis {
+                        "\u{2713} 已显示顶部菜单栏图标"
+                    } else {
+                        "已隐藏菜单栏图标 — 随时重新打开 Spacemux.app 即可唤出设置"
+                    }
+                } else if vis {
+                    "\u{2713} Menu bar icon enabled"
                 } else {
                     "Menu bar icon hidden — reopen Spacemux.app anytime to open Settings"
                 },
@@ -536,6 +715,7 @@ extern "C" fn on_url(url_ptr: *const c_char) {
 
     match action {
         "palette" => open_palette_prefilled(""),
+        "delete" => open_palette_prefilled("del "),
         "settings" => do_open_settings(),
         "reload" => do_reload(),
         "remind" => {
@@ -577,16 +757,22 @@ extern "C" fn on_menu(action_id: c_int, idx: c_int) {
         3 => do_save_interactive(),
         4 => do_open_settings(),
         5 => {
-            let enabled = with_runtime(|rt| {
+            let (enabled, zh) = with_runtime(|rt| {
                 rt.cfg.auto_launch = !rt.cfg.auto_launch;
                 let _ = rt.cfg.save_to_dir(&rt.config_dir);
                 sync_auto_launch(rt.cfg.auto_launch);
                 refresh_menu_bar(rt);
-                rt.cfg.auto_launch
+                (rt.cfg.auto_launch, rt.cfg.language.is_zh())
             })
-            .unwrap_or(false);
+            .unwrap_or((false, true));
             show_toast(
-                if enabled {
+                if zh {
+                    if enabled {
+                        "\u{2713} 已开启开机自动启动"
+                    } else {
+                        "已关闭开机自动启动"
+                    }
+                } else if enabled {
                     "\u{2713} Launch at Login enabled"
                 } else {
                     "Launch at Login disabled"
@@ -595,26 +781,69 @@ extern "C" fn on_menu(action_id: c_int, idx: c_int) {
             );
         }
         6 => {
-            with_runtime(|rt| {
+            let zh = with_runtime(|rt| {
                 rt.menu_visible = false;
                 rt.cfg.show_menu_icon = false;
                 let _ = rt.cfg.save_to_dir(&rt.config_dir);
                 refresh_menu_bar(rt);
-            });
+                rt.cfg.language.is_zh()
+            })
+            .unwrap_or(true);
             show_toast(
-                "Menu bar icon hidden — reopen Spacemux.app anytime to open Settings",
+                if zh {
+                    "已隐藏菜单栏图标 — 随时重新打开 Spacemux.app 即可唤出设置"
+                } else {
+                    "Menu bar icon hidden — reopen Spacemux.app anytime to open Settings"
+                },
                 2.8,
             );
         }
         7 => unsafe { ss_quit_app() },
+        8 => {
+            let next = if is_zh_ui() { UiLanguage::En } else { UiLanguage::Zh };
+            do_set_language(next, true);
+        }
         100 => {
             let picked = with_runtime(|rt| rt.store.sorted_list().get(idx as usize).cloned()).flatten();
             if let Some(l) = picked {
                 do_restore_layout(l);
             }
         }
+        200 => {
+            let picked = with_runtime(|rt| rt.store.sorted_list().get(idx as usize).map(|l| l.name.clone())).flatten();
+            if let Some(name) = picked {
+                let _ = do_delete_session_by_name(&name);
+            }
+        }
         _ => {}
     }
+}
+
+extern "C" fn on_session_action(action_id: c_int, name_ptr: *const c_char) {
+    let name = if name_ptr.is_null() {
+        String::new()
+    } else {
+        unsafe { CStr::from_ptr(name_ptr) }.to_string_lossy().into_owned()
+    };
+    match action_id {
+        0 => {
+            if let Some(layout) = with_runtime(|rt| rt.store.find_by_name(&name)).flatten() {
+                do_restore_layout(layout);
+            }
+        }
+        1 => {
+            let _ = do_delete_session_by_name(&name);
+        }
+        2 => {
+            do_save_interactive();
+        }
+        _ => {}
+    }
+}
+
+extern "C" fn on_language_change(lang_id: c_int) {
+    let lang = if lang_id == 0 { UiLanguage::Zh } else { UiLanguage::En };
+    do_set_language(lang, false);
 }
 
 extern "C" fn on_settings_recording(is_recording: c_int) {
@@ -630,7 +859,8 @@ extern "C" fn on_settings_save(model_ptr: *const CSettingsModel) {
         return;
     }
     let m = unsafe { *model_ptr };
-    with_runtime(|rt| {
+    let zh = with_runtime(|rt| {
+        rt.cfg.language = if m.language == 0 { UiLanguage::Zh } else { UiLanguage::En };
         rt.cfg.auto_launch = m.auto_launch != 0;
         rt.cfg.show_menu_icon = m.show_menu_icon != 0;
         rt.menu_visible = rt.cfg.show_menu_icon;
@@ -656,6 +886,10 @@ extern "C" fn on_settings_save(model_ptr: *const CSettingsModel) {
         let sav = string_to_combo(&c_buf_to_string(&m.save_combo));
         if !sav.is_empty() {
             rt.cfg.hotkeys.save = sav;
+        }
+        let del = string_to_combo(&c_buf_to_string(&m.delete_combo));
+        if !del.is_empty() {
+            rt.cfg.hotkeys.delete = del;
         }
         let rel = string_to_combo(&c_buf_to_string(&m.reload_combo));
         if !rel.is_empty() {
@@ -703,10 +937,20 @@ extern "C" fn on_settings_save(model_ptr: *const CSettingsModel) {
             unsafe { ss_lock_mru_spaces_if_needed() };
         }
         sync_auto_launch(rt.cfg.auto_launch);
+        unsafe { ss_set_ui_language(if rt.cfg.language.is_zh() { 1 } else { 0 }) };
         register_all_hotkeys(rt);
         refresh_menu_bar(rt);
-    });
-    show_toast("\u{2713} Spacemux settings saved & applied", 1.8);
+        rt.cfg.language.is_zh()
+    })
+    .unwrap_or(true);
+    show_toast(
+        if zh {
+            "\u{2713} Spacemux 设置已保存并生效"
+        } else {
+            "\u{2713} Spacemux settings saved & applied"
+        },
+        1.8,
+    );
 }
 
 fn url_decode(s: &str) -> String {
@@ -885,7 +1129,7 @@ fn run_cli(args: &[String]) -> i32 {
             for item in list {
                 let slot = item
                     .slot
-                    .map(|s| format!("[{}{}]", pretty_combo(&cfg.hotkeys.layout_mods), s))
+                    .map(|s| format!("[{}{}]", pretty_mods(&cfg.hotkeys.layout_mods), s))
                     .unwrap_or_else(|| "[unassigned]".into());
                 println!(
                     "{:<16} {:<12} ({} windows)  {}",
@@ -1086,11 +1330,13 @@ fn main() {
         store,
         snap_state: SnapState::default(),
         palette_rows: Vec::new(),
+        last_palette_query: String::new(),
         menu_visible,
     };
 
     let _ = RUNTIME.set(Mutex::new(rt));
     with_runtime(|r| {
+        unsafe { ss_set_ui_language(if r.cfg.language.is_zh() { 1 } else { 0 }) };
         register_all_hotkeys(r);
         refresh_menu_bar(r);
     });
@@ -1101,10 +1347,13 @@ fn main() {
             on_left_opt,
             on_palette_query,
             on_palette_select,
+            on_palette_delete,
             on_url,
             on_menu,
             on_settings_save,
             on_settings_recording,
+            on_session_action,
+            on_language_change,
         );
     }
 }

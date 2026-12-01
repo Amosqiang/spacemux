@@ -301,6 +301,10 @@ fn next_free_slot(data: &LayoutStoreData, max_slots: u8) -> Option<u8> {
 }
 
 pub fn summarize_snapshot(snap: &LayoutSnapshot, one_line: bool) -> String {
+    summarize_snapshot_i18n(snap, one_line, false)
+}
+
+pub fn summarize_snapshot_i18n(snap: &LayoutSnapshot, one_line: bool, is_zh: bool) -> String {
     let multi_mon = snap.monitor_count > 1;
     let mut groups: BTreeMap<(usize, usize), (Vec<String>, HashMap<String, usize>)> =
         BTreeMap::new();
@@ -320,7 +324,7 @@ pub fn summarize_snapshot(snap: &LayoutSnapshot, one_line: bool) -> String {
     }
 
     if groups.is_empty() {
-        return "Empty session".into();
+        return if is_zh { "空会话".into() } else { "Empty session".into() };
     }
 
     let mut parts_per_space = Vec::new();
@@ -337,7 +341,13 @@ pub fn summarize_snapshot(snap: &LayoutSnapshot, one_line: bool) -> String {
             })
             .collect();
         let prefix = if multi_mon {
-            format!("Display {} · Space {}: ", di, si)
+            if is_zh {
+                format!("显示器 {} · 桌面 {}: ", di, si)
+            } else {
+                format!("Display {} · Space {}: ", di, si)
+            }
+        } else if is_zh {
+            format!("桌面 {}: ", si)
         } else {
             format!("Space {}: ", si)
         };

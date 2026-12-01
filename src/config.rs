@@ -8,6 +8,27 @@ fn default_true() -> bool {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
+pub enum UiLanguage {
+    #[serde(alias = "cn", alias = "zh-cn", alias = "chinese")]
+    Zh,
+    #[serde(alias = "english")]
+    En,
+}
+
+impl Default for UiLanguage {
+    fn default() -> Self {
+        Self::Zh
+    }
+}
+
+impl UiLanguage {
+    pub fn is_zh(self) -> bool {
+        self == Self::Zh
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum OtherAppsAction {
     Quit,
     Hide,
@@ -35,6 +56,7 @@ pub struct HotkeyConfig {
     pub layout_mods: Vec<String>,
     pub palette: Vec<String>,
     pub save: Vec<String>,
+    pub delete: Vec<String>,
     pub reload: Vec<String>,
     pub reminder: Vec<String>,
     pub max_slots: u8,
@@ -53,6 +75,7 @@ impl Default for HotkeyConfig {
             layout_mods: vec!["ctrl".into(), "alt".into(), "cmd".into()],
             palette: vec!["ctrl".into(), "alt".into(), "cmd".into(), "w".into()],
             save: vec!["ctrl".into(), "alt".into(), "cmd".into(), "s".into()],
+            delete: vec!["ctrl".into(), "alt".into(), "cmd".into(), "d".into()],
             reload: vec!["ctrl".into(), "alt".into(), "cmd".into(), "r".into()],
             reminder: vec!["alt".into(), "cmd".into(), "r".into()],
             max_slots: 9,
@@ -79,6 +102,15 @@ impl HotkeyConfig {
         }
         let mut v = self.layout_mods.clone();
         v.push(self.save_key.clone().unwrap_or_else(|| "s".into()));
+        v
+    }
+
+    pub fn effective_delete(&self) -> Vec<String> {
+        if !self.delete.is_empty() {
+            return self.delete.clone();
+        }
+        let mut v = self.layout_mods.clone();
+        v.push("d".into());
         v
     }
 
@@ -128,6 +160,7 @@ impl Default for SnapHotkeys {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
+    pub language: UiLanguage,
     pub show_menu_icon: bool,
     pub auto_launch: bool,
     pub lock_space_order: bool,
@@ -147,6 +180,7 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
+            language: UiLanguage::Zh,
             show_menu_icon: true,
             auto_launch: true,
             lock_space_order: true,
@@ -205,6 +239,9 @@ pub fn default_config_template() -> &'static str {
 # running `spacemux ai`, then run `spacemux reload` (or Ctrl+Opt+Cmd+R)!
 # ============================================================================
 
+# UI language for Menu Bar, Settings & Palette: "zh" (中文) or "en" (English)
+language = "zh"
+
 # Show minimal Spacemux status icon in the macOS Menu Bar
 show_menu_icon = true
 
@@ -253,6 +290,7 @@ ignore_on_capture = [
 layout_mods = ["ctrl", "alt", "cmd"]
 palette = ["ctrl", "alt", "cmd", "w"]   # Session search palette
 save = ["ctrl", "alt", "cmd", "s"]      # Save / overwrite session
+delete = ["ctrl", "alt", "cmd", "d"]    # Open session delete palette
 reload = ["ctrl", "alt", "cmd", "r"]    # Hot-reload config.toml
 reminder = ["alt", "cmd", "r"]          # Quick Add to Apple Reminders
 max_slots = 9                           # layout_mods + 1..9 -> instant attach
@@ -313,13 +351,25 @@ mod tests {
     #[test]
     fn default_template_parses_cleanly() {
         let parsed: Config = toml::from_str(default_config_template()).expect("valid TOML");
+        assert_eq!(parsed.language, UiLanguage::Zh);
         assert!(parsed.show_menu_icon);
         assert_eq!(parsed.left_opt_space_count, 6);
         assert_eq!(parsed.other_apps_action, OtherAppsAction::Quit);
         assert_eq!(parsed.hotkeys.effective_palette(), vec!["ctrl", "alt", "cmd", "w"]);
+        assert_eq!(parsed.hotkeys.effective_delete(), vec!["ctrl", "alt", "cmd", "d"]);
         assert_eq!(parsed.hotkeys.effective_reminder(), vec!["alt", "cmd", "r"]);
         assert_eq!(parsed.quick_launch.len(), 2);
         assert_eq!(parsed.quick_launch[0].target, "~/Downloads");
         assert_eq!(parsed.quick_launch[1].target, "/System/Applications/Apps.app");
+    }
+
+    #[test]
+    fn language_aliases_parse() {
+        let en: Config = toml::from_str("language = \"en\"").unwrap();
+        assert_eq!(en.language, UiLanguage::En);
+        assert!(!en.language.is_zh());
+        let zh: Config = toml::from_str("language = \"zh-cn\"").unwrap();
+        assert_eq!(zh.language, UiLanguage::Zh);
+        assert!(zh.language.is_zh());
     }
 }

@@ -49,6 +49,24 @@ pub fn string_to_combo(s: &str) -> Vec<String> {
         .collect()
 }
 
+pub fn pretty_mods(mods: &[String]) -> String {
+    let mask = parse_carbon_mods(mods);
+    let mut out = String::new();
+    if (mask & CONTROL_KEY) != 0 {
+        out.push('\u{2303}');
+    }
+    if (mask & OPTION_KEY) != 0 {
+        out.push('\u{2325}');
+    }
+    if (mask & SHIFT_KEY) != 0 {
+        out.push('\u{21e7}');
+    }
+    if (mask & CMD_KEY) != 0 {
+        out.push('\u{2318}');
+    }
+    out
+}
+
 pub fn pretty_combo(spec: &[String]) -> String {
     if spec.is_empty() {
         return String::new();
@@ -160,5 +178,16 @@ pub fn mac_keycode(key: &str) -> Option<u32> {
         "down" => Some(0x7D),
         "up" => Some(0x7E),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pretty_mods_formats_modifier_slice_cleanly() {
+        let mods = vec!["ctrl".to_string(), "alt".to_string(), "cmd".to_string()];
+        assert_eq!(pretty_mods(&mods), "\u{2303}\u{2325}\u{2318}");
     }
 }

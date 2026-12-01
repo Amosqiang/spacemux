@@ -1116,10 +1116,14 @@ static HotkeyCallback g_on_hotkey = NULL;
 static LeftOptCallback g_on_left_opt = NULL;
 static PaletteQueryCallback g_on_palette_query = NULL;
 static PaletteSelectCallback g_on_palette_select = NULL;
+static PaletteDeleteCallback g_on_palette_delete = NULL;
 static UrlActionCallback g_on_url = NULL;
 static MenuActionCallback g_on_menu = NULL;
 static SettingsSaveCallback g_on_settings_save = NULL;
 static SettingsRecordingCallback g_on_settings_recording = NULL;
+static SessionActionCallback g_on_session_action = NULL;
+static LanguageChangeCallback g_on_language_change = NULL;
+static int32_t g_ui_is_zh = 1;
 
 static EventHotKeyRef g_hotkey_refs[64];
 static int g_hotkey_count = 0;
@@ -1257,6 +1261,7 @@ void ss_show_toast(const char *message, double duration_sec) {
                                                        styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel
                                                          backing:NSBackingStoreBuffered
                                                            defer:NO];
+            g_toast_panel.appearance = [NSAppearance appearanceNamed:NSAppearanceNameVibrantDark];
             g_toast_panel.level = NSStatusWindowLevel;
             g_toast_panel.opaque = NO;
             g_toast_panel.backgroundColor = [NSColor clearColor];
@@ -1266,14 +1271,18 @@ void ss_show_toast(const char *message, double duration_sec) {
 
             NSVisualEffectView *vev = [[NSVisualEffectView alloc] initWithFrame:NSMakeRect(0, 0, 460, 52)];
             vev.material = NSVisualEffectMaterialHUDWindow;
+            vev.blendingMode = NSVisualEffectBlendingModeBehindWindow;
             vev.state = NSVisualEffectStateActive;
             vev.wantsLayer = YES;
-            vev.layer.cornerRadius = 26.0;
+            vev.layer.cornerRadius = 25.0;
             vev.layer.masksToBounds = YES;
+            vev.layer.backgroundColor = [[NSColor colorWithSRGBRed:0.075 green:0.090 blue:0.128 alpha:0.88] CGColor];
+            vev.layer.borderWidth = 1.0;
+            vev.layer.borderColor = [[NSColor colorWithCalibratedWhite:1.0 alpha:0.18] CGColor];
 
             g_toast_label = [NSTextField labelWithString:@""];
             g_toast_label.font = [NSFont systemFontOfSize:15.5 weight:NSFontWeightSemibold];
-            g_toast_label.textColor = [NSColor labelColor];
+            g_toast_label.textColor = [NSColor colorWithCalibratedWhite:0.99 alpha:1.0];
             g_toast_label.alignment = NSTextAlignmentCenter;
             g_toast_label.translatesAutoresizingMaskIntoConstraints = NO;
 
@@ -1313,18 +1322,19 @@ void ss_show_toast(const char *message, double duration_sec) {
     });
 }
 
-int32_t ss_prompt_save_dialog(const char *summary_body, char *out_name, int32_t max_len) {
+int32_t ss_prompt_save_dialog(const char *summary_body, int32_t is_zh, char *out_name, int32_t max_len) {
     if (!out_name || max_len <= 0) return 0;
     @autoreleasepool {
+        BOOL zh = (is_zh != 0);
         [NSApp activateIgnoringOtherApps:YES];
         NSAlert *alert = [[NSAlert alloc] init];
-        alert.messageText = @"Save Desktop Session (Spacemux)";
+        alert.messageText = zh ? @"保存桌面会话 (Spacemux)" : @"Save Desktop Session (Spacemux)";
         alert.informativeText = summary_body ? [NSString stringWithUTF8String:summary_body] : @"";
-        [alert addButtonWithTitle:@"Save"];
-        [alert addButtonWithTitle:@"Cancel"];
+        [alert addButtonWithTitle:zh ? @"保存" : @"Save"];
+        [alert addButtonWithTitle:zh ? @"取消" : @"Cancel"];
 
         NSTextField *input = [[NSTextField alloc] initWithFrame:NSMakeRect(0, 0, 340, 28)];
-        input.placeholderString = @"e.g. Base, Focus, Research";
+        input.placeholderString = zh ? @"例如: Base、工作、开发" : @"e.g. Base, Focus, Research";
         input.font = [NSFont systemFontOfSize:14.0];
         alert.accessoryView = input;
         alert.window.initialFirstResponder = input;
@@ -1336,28 +1346,62 @@ int32_t ss_prompt_save_dialog(const char *summary_body, char *out_name, int32_t 
     }
 }
 
-// ---- Native Frosted Glass Command Palette ----
+// ---- Native High-Contrast Dark HUD Command Palette ----
 @interface SSPaletteEntry : NSObject
 @property(nonatomic, copy) NSString *title;
 @property(nonatomic, copy) NSString *subtitle;
 @property(nonatomic, copy) NSString *badge;
 @property(nonatomic, copy) NSString *appPath;
+@property(nonatomic, assign) BOOL canDelete;
+@property(nonatomic, assign) BOOL isDestructive;
 @end
 @implementation SSPaletteEntry
 @end
 
-@interface SSKeyPanel : NSPanel
+@interface SSPaletteRowView : NSTableRowView
 @end
-@implementation SSKeyPanel
-- (BOOL)canBecomeKeyWindow { return YES; }
-- (BOOL)canBecomeMainWindow { return YES; }
+@implementation SSPaletteRowView
+- (BOOL)isEmphasized { return YES; }
+- (void)drawSelectionInRect:(NSRect)dirtyRect {
+    (void)dirtyRect;
+    if (!self.selected) return;
+    NSRect inset = NSInsetRect(self.bounds, 6.0, 1.5);
+    NSBezierPath *path = [NSBezierPath bezierPathWithRoundedRect:inset xRadius:10.0 yRadius:10.0];
+    [[NSColor colorWithSRGBRed:0.20 green:0.42 blue:0.82 alpha:0.42] setFill];
+    [path fill];
+    [[NSColor colorWithSRGBRed:0.42 green:0.66 blue:1.0 alpha:0.78] setStroke];
+    path.lineWidth = 1.2;
+    [path stroke];
+}
+@end
+
+@class SSPaletteController;
+
+@interface SSKeyPanel : NSPanel
+@property(nonatomic, weak) SSPaletteController *paletteController;
 @end
 
 @interface SSPaletteController : NSObject <NSTextFieldDelegate, NSTableViewDataSource, NSTableViewDelegate, NSWindowDelegate>
 @property(nonatomic, strong) SSKeyPanel *panel;
 @property(nonatomic, strong) NSTextField *searchField;
+@property(nonatomic, strong) NSTextField *footerLabel;
 @property(nonatomic, strong) NSTableView *tableView;
 @property(nonatomic, strong) NSArray<SSPaletteEntry *> *items;
+- (BOOL)handlePanelKeyDown:(NSEvent *)event;
+- (void)applyLanguage:(BOOL)isZh;
+@end
+
+@implementation SSKeyPanel
+- (BOOL)canBecomeKeyWindow { return YES; }
+- (BOOL)canBecomeMainWindow { return YES; }
+- (void)sendEvent:(NSEvent *)event {
+    if (event.type == NSEventTypeKeyDown && _paletteController) {
+        if ([_paletteController handlePanelKeyDown:event]) {
+            return;
+        }
+    }
+    [super sendEvent:event];
+}
 @end
 
 @implementation SSPaletteController
@@ -1366,11 +1410,13 @@ int32_t ss_prompt_save_dialog(const char *summary_body, char *out_name, int32_t 
     self = [super init];
     if (self) {
         _items = @[];
-        NSRect rect = NSMakeRect(0, 0, 680, 430);
+        NSRect rect = NSMakeRect(0, 0, 700, 448);
         _panel = [[SSKeyPanel alloc] initWithContentRect:rect
                                                styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel
                                                  backing:NSBackingStoreBuffered
                                                    defer:NO];
+        _panel.appearance = [NSAppearance appearanceNamed:NSAppearanceNameVibrantDark];
+        _panel.paletteController = self;
         _panel.level = NSFloatingWindowLevel;
         _panel.opaque = NO;
         _panel.backgroundColor = [NSColor clearColor];
@@ -1379,35 +1425,43 @@ int32_t ss_prompt_save_dialog(const char *summary_body, char *out_name, int32_t 
         _panel.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorFullScreenAuxiliary | NSWindowCollectionBehaviorTransient;
 
         NSVisualEffectView *root = [[NSVisualEffectView alloc] initWithFrame:rect];
-        root.material = NSVisualEffectMaterialPopover;
+        root.material = NSVisualEffectMaterialHUDWindow;
+        root.blendingMode = NSVisualEffectBlendingModeBehindWindow;
         root.state = NSVisualEffectStateActive;
         root.wantsLayer = YES;
-        root.layer.cornerRadius = 20.0;
+        root.layer.cornerRadius = 18.0;
         root.layer.masksToBounds = YES;
         root.layer.borderWidth = 1.0;
-        root.layer.borderColor = [[NSColor separatorColor] CGColor];
+        root.layer.borderColor = [[NSColor colorWithCalibratedWhite:1.0 alpha:0.18] CGColor];
 
-        NSImageView *magView = [[NSImageView alloc] initWithFrame:NSMakeRect(22, 374, 24, 24)];
+        // High-contrast deep charcoal backing so text never washes out over bright wallpapers
+        NSView *darkBacking = [[NSView alloc] initWithFrame:rect];
+        darkBacking.wantsLayer = YES;
+        darkBacking.layer.backgroundColor = [[NSColor colorWithSRGBRed:0.075 green:0.090 blue:0.128 alpha:0.92] CGColor];
+        [root addSubview:darkBacking];
+
+        NSImageView *magView = [[NSImageView alloc] initWithFrame:NSMakeRect(22, 392, 24, 24)];
         if (@available(macOS 11.0, *)) {
             magView.image = [NSImage imageWithSystemSymbolName:@"magnifyingglass" accessibilityDescription:nil];
-            magView.contentTintColor = [NSColor secondaryLabelColor];
+            magView.contentTintColor = [NSColor colorWithCalibratedWhite:0.86 alpha:1.0];
         }
         [root addSubview:magView];
 
-        _searchField = [[NSTextField alloc] initWithFrame:NSMakeRect(56, 368, 600, 34)];
+        _searchField = [[NSTextField alloc] initWithFrame:NSMakeRect(56, 386, 622, 34)];
         _searchField.bordered = NO;
         _searchField.drawsBackground = NO;
         _searchField.focusRingType = NSFocusRingTypeNone;
-        _searchField.font = [NSFont systemFontOfSize:21.0 weight:NSFontWeightMedium];
-        _searchField.placeholderString = @"Search session, 'save <name>', or 'r <reminder>'…";
+        _searchField.font = [NSFont systemFontOfSize:20.0 weight:NSFontWeightMedium];
+        _searchField.textColor = [NSColor colorWithCalibratedWhite:0.99 alpha:1.0];
         _searchField.delegate = self;
         [root addSubview:_searchField];
 
-        NSBox *sep = [[NSBox alloc] initWithFrame:NSMakeRect(0, 356, 680, 1)];
-        sep.boxType = NSBoxSeparator;
-        [root addSubview:sep];
+        NSView *sepTop = [[NSView alloc] initWithFrame:NSMakeRect(0, 374, 700, 1)];
+        sepTop.wantsLayer = YES;
+        sepTop.layer.backgroundColor = [[NSColor colorWithCalibratedWhite:1.0 alpha:0.14] CGColor];
+        [root addSubview:sepTop];
 
-        NSScrollView *scroll = [[NSScrollView alloc] initWithFrame:NSMakeRect(10, 42, 660, 306)];
+        NSScrollView *scroll = [[NSScrollView alloc] initWithFrame:NSMakeRect(12, 44, 676, 326)];
         scroll.drawsBackground = NO;
         scroll.hasVerticalScroller = YES;
         scroll.autohidesScrollers = YES;
@@ -1415,13 +1469,14 @@ int32_t ss_prompt_save_dialog(const char *summary_body, char *out_name, int32_t 
         _tableView = [[NSTableView alloc] initWithFrame:scroll.bounds];
         _tableView.headerView = nil;
         _tableView.backgroundColor = [NSColor clearColor];
-        _tableView.rowHeight = 56.0;
+        _tableView.rowHeight = 58.0;
         _tableView.intercellSpacing = NSMakeSize(0, 4);
+        _tableView.selectionHighlightStyle = NSTableViewSelectionHighlightStyleRegular;
         if (@available(macOS 11.0, *)) {
-            _tableView.style = NSTableViewStyleInset;
+            _tableView.style = NSTableViewStylePlain;
         }
         NSTableColumn *col = [[NSTableColumn alloc] initWithIdentifier:@"main"];
-        col.width = 640;
+        col.width = 676;
         [_tableView addTableColumn:col];
         _tableView.dataSource = self;
         _tableView.delegate = self;
@@ -1430,19 +1485,41 @@ int32_t ss_prompt_save_dialog(const char *summary_body, char *out_name, int32_t 
         scroll.documentView = _tableView;
         [root addSubview:scroll];
 
-        NSTextField *footer = [NSTextField labelWithString:@"\u21a9 Switch     \u2318\u21a9 Overwrite     \u2325\u21a9 Delete     Esc Close"];
-        footer.frame = NSMakeRect(24, 11, 632, 20);
-        footer.font = [NSFont monospacedSystemFontOfSize:12.0 weight:NSFontWeightMedium];
-        footer.textColor = [NSColor secondaryLabelColor];
-        footer.alignment = NSTextAlignmentCenter;
-        [root addSubview:footer];
+        NSView *sepBot = [[NSView alloc] initWithFrame:NSMakeRect(0, 40, 700, 1)];
+        sepBot.wantsLayer = YES;
+        sepBot.layer.backgroundColor = [[NSColor colorWithCalibratedWhite:1.0 alpha:0.12] CGColor];
+        [root addSubview:sepBot];
 
+        _footerLabel = [NSTextField labelWithString:@""];
+        _footerLabel.frame = NSMakeRect(20, 10, 660, 20);
+        _footerLabel.font = [NSFont systemFontOfSize:12.5 weight:NSFontWeightMedium];
+        _footerLabel.textColor = [NSColor colorWithSRGBRed:0.78 green:0.83 blue:0.92 alpha:0.94];
+        _footerLabel.alignment = NSTextAlignmentCenter;
+        [root addSubview:_footerLabel];
+
+        [self applyLanguage:(g_ui_is_zh != 0)];
         _panel.contentView = root;
     }
     return self;
 }
 
+- (void)applyLanguage:(BOOL)isZh {
+    NSString *ph = isZh
+        ? @"搜索会话、输入 save <名称> 新建，或 r <提醒内容>…"
+        : @"Search session, 'save <name>', or 'r <reminder>'…";
+    NSDictionary *attrs = @{
+        NSForegroundColorAttributeName: [NSColor colorWithSRGBRed:0.66 green:0.71 blue:0.80 alpha:0.90],
+        NSFontAttributeName: [NSFont systemFontOfSize:19.0 weight:NSFontWeightRegular],
+    };
+    _searchField.placeholderAttributedString = [[NSAttributedString alloc] initWithString:ph attributes:attrs];
+    _footerLabel.stringValue = isZh
+        ? @"\u21a9 切换会话     \u2318\u21a9 覆盖保存     \u2318\u232b 删除会话     Esc 关闭"
+        : @"\u21a9 Attach     \u2318\u21a9 Overwrite     \u2318\u232b Delete     Esc Close";
+    [_tableView reloadData];
+}
+
 - (void)showCenteredWithQuery:(NSString *)initialQuery {
+    [self applyLanguage:(g_ui_is_zh != 0)];
     NSScreen *scr = [NSScreen mainScreen] ?: [NSScreen screens].firstObject;
     NSRect sf = scr ? scr.visibleFrame : NSMakeRect(0, 0, 1440, 900);
     NSRect pf = _panel.frame;
@@ -1483,6 +1560,60 @@ int32_t ss_prompt_save_dialog(const char *summary_body, char *out_name, int32_t 
     }
 }
 
+- (BOOL)deleteSelectedRow {
+    NSInteger row = _tableView.selectedRow;
+    if (row < 0 || row >= (NSInteger)_items.count) return NO;
+    SSPaletteEntry *entry = _items[(NSUInteger)row];
+    if (!entry.canDelete) return NO;
+    if (g_on_palette_delete) {
+        const char *q = [_searchField.stringValue UTF8String] ?: "";
+        g_on_palette_delete((int32_t)row, q);
+    }
+    return YES;
+}
+
+- (void)triggerSelectedRowWithCmd:(int32_t)cmd alt:(int32_t)alt {
+    NSInteger row = _tableView.selectedRow;
+    if (row < 0 || row >= (NSInteger)_items.count) return;
+    if (alt && [self deleteSelectedRow]) {
+        return;
+    }
+    if (g_on_palette_select) {
+        g_on_palette_select((int32_t)row, cmd, alt);
+    }
+}
+
+- (BOOL)handlePanelKeyDown:(NSEvent *)event {
+    BOOL hasMarked = NO;
+    if ([_panel.firstResponder isKindOfClass:[NSTextView class]]) {
+        hasMarked = [(NSTextView *)_panel.firstResponder hasMarkedText];
+    }
+    unsigned short kc = event.keyCode;
+    NSEventModifierFlags mods = event.modifierFlags & NSEventModifierFlagDeviceIndependentFlagsMask;
+    BOOL cmd = (mods & NSEventModifierFlagCommand) != 0;
+    BOOL alt = (mods & NSEventModifierFlagOption) != 0;
+    BOOL ctrl = (mods & NSEventModifierFlagControl) != 0;
+
+    // Cmd+Backspace (0x33) or Cmd+ForwardDelete (0x75) -> Delete selected session if deletable
+    if ((kc == 0x33 || kc == 0x75) && cmd && !alt && !ctrl) {
+        if ([self deleteSelectedRow]) {
+            return YES;
+        }
+    }
+    // Opt+Return -> Delete selected session if deletable
+    if ((kc == 0x24 || kc == 0x4C) && alt && !cmd && !ctrl) {
+        if ([self deleteSelectedRow]) {
+            return YES;
+        }
+    }
+    // Cmd+Return -> Overwrite selected session
+    if ((kc == 0x24 || kc == 0x4C) && cmd && !alt && !ctrl && !hasMarked) {
+        [self triggerSelectedRowWithCmd:1 alt:0];
+        return YES;
+    }
+    return NO;
+}
+
 - (BOOL)control:(NSControl *)control textView:(NSTextView *)textView doCommandBySelector:(SEL)commandSelector {
     (void)control;
     (void)textView;
@@ -1502,7 +1633,7 @@ int32_t ss_prompt_save_dialog(const char *summary_body, char *out_name, int32_t 
         }
         return YES;
     }
-    if (commandSelector == @selector(insertNewline:)) {
+    if (commandSelector == @selector(insertNewline:) || commandSelector == @selector(insertNewlineIgnoringFieldEditor:)) {
         [self triggerSelectedRow];
         return YES;
     }
@@ -1518,20 +1649,32 @@ int32_t ss_prompt_save_dialog(const char *summary_body, char *out_name, int32_t 
     [self triggerSelectedRow];
 }
 
-- (void)triggerSelectedRow {
-    NSInteger row = _tableView.selectedRow;
+- (void)onDeleteRowClicked:(NSButton *)sender {
+    NSInteger row = sender.tag;
     if (row < 0 || row >= (NSInteger)_items.count) return;
+    if (g_on_palette_delete) {
+        const char *q = [_searchField.stringValue UTF8String] ?: "";
+        g_on_palette_delete((int32_t)row, q);
+    }
+    [_panel makeFirstResponder:_searchField];
+}
+
+- (void)triggerSelectedRow {
     NSEventModifierFlags flags = [NSEvent modifierFlags];
     int32_t cmd = (flags & NSEventModifierFlagCommand) ? 1 : 0;
     int32_t alt = (flags & NSEventModifierFlagOption) ? 1 : 0;
-    if (g_on_palette_select) {
-        g_on_palette_select((int32_t)row, cmd, alt);
-    }
+    [self triggerSelectedRowWithCmd:cmd alt:alt];
 }
 
 - (NSInteger)numberOfRowsInTableView:(NSTableView *)tableView {
     (void)tableView;
     return (NSInteger)_items.count;
+}
+
+- (NSTableRowView *)tableView:(NSTableView *)tableView rowViewForRow:(NSInteger)row {
+    (void)tableView;
+    (void)row;
+    return [[SSPaletteRowView alloc] initWithFrame:NSMakeRect(0, 0, 676, 58)];
 }
 
 - (NSView *)tableView:(NSTableView *)tableView viewForTableColumn:(NSTableColumn *)tableColumn row:(NSInteger)row {
@@ -1540,45 +1683,100 @@ int32_t ss_prompt_save_dialog(const char *summary_body, char *out_name, int32_t 
     if (row < 0 || row >= (NSInteger)_items.count) return nil;
     SSPaletteEntry *entry = _items[(NSUInteger)row];
 
-    NSView *cell = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 640, 56)];
+    NSView *cell = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 676, 58)];
 
-    NSImageView *iconView = [[NSImageView alloc] initWithFrame:NSMakeRect(12, 10, 36, 36)];
-    if (entry.appPath.length > 0 && [[NSFileManager defaultManager] fileExistsAtPath:entry.appPath]) {
+    NSImageView *iconView = [[NSImageView alloc] initWithFrame:NSMakeRect(16, 11, 36, 36)];
+    if (!entry.isDestructive && entry.appPath.length > 0 && [[NSFileManager defaultManager] fileExistsAtPath:entry.appPath]) {
         iconView.image = [[NSWorkspace sharedWorkspace] iconForFile:entry.appPath];
     } else if (@available(macOS 11.0, *)) {
         NSString *sym = @"rectangle.3.group";
-        if ([entry.title hasPrefix:@"+ Reminder"] || [entry.title hasPrefix:@"Add to Apple Reminders"]) {
+        NSColor *tint = [NSColor colorWithSRGBRed:0.48 green:0.74 blue:1.0 alpha:1.0];
+        if (entry.isDestructive) {
+            sym = @"trash";
+            tint = [NSColor colorWithSRGBRed:1.0 green:0.46 blue:0.46 alpha:1.0];
+        } else if ([entry.title hasPrefix:@"+ Reminder"] || [entry.title hasPrefix:@"+ 提醒"] ||
+                   [entry.title hasPrefix:@"Add to Apple Reminders"] || [entry.title hasPrefix:@"添加到系统"]) {
             sym = @"checklist";
+            tint = [NSColor colorWithSRGBRed:0.98 green:0.74 blue:0.28 alpha:1.0];
         } else if ([entry.title hasPrefix:@"+"]) {
             sym = @"plus.square.on.square";
-        } else if ([entry.title hasPrefix:@"Settings"]) {
+            tint = [NSColor colorWithSRGBRed:0.40 green:0.86 blue:0.62 alpha:1.0];
+        } else if ([entry.title hasPrefix:@"Settings"] || [entry.title hasPrefix:@"设置"]) {
             sym = @"gearshape";
+        } else if ([entry.title hasPrefix:@"Switch UI"] || [entry.title hasPrefix:@"切换界面语言"]) {
+            sym = @"globe";
+        } else if ([entry.title hasPrefix:@"Reload"] || [entry.title hasPrefix:@"重新加载"]) {
+            sym = @"arrow.clockwise";
         }
         iconView.image = [NSImage imageWithSystemSymbolName:sym accessibilityDescription:nil];
-        iconView.contentTintColor = [NSColor controlAccentColor];
+        iconView.contentTintColor = tint;
     }
     [cell addSubview:iconView];
 
+    CGFloat textW = entry.canDelete ? 424.0 : 492.0;
+
     NSTextField *titleLbl = [NSTextField labelWithString:entry.title ?: @""];
-    titleLbl.frame = NSMakeRect(60, 28, 450, 20);
-    titleLbl.font = [NSFont systemFontOfSize:15.0 weight:NSFontWeightSemibold];
-    titleLbl.textColor = [NSColor labelColor];
+    titleLbl.frame = NSMakeRect(62, 30, textW, 21);
+    titleLbl.font = [NSFont systemFontOfSize:15.5 weight:NSFontWeightSemibold];
+    titleLbl.textColor = [NSColor colorWithCalibratedWhite:0.99 alpha:1.0];
     titleLbl.lineBreakMode = NSLineBreakByTruncatingTail;
     [cell addSubview:titleLbl];
 
     NSTextField *subLbl = [NSTextField labelWithString:entry.subtitle ?: @""];
-    subLbl.frame = NSMakeRect(60, 7, 460, 17);
-    subLbl.font = [NSFont systemFontOfSize:12.0 weight:NSFontWeightRegular];
-    subLbl.textColor = [NSColor secondaryLabelColor];
+    subLbl.frame = NSMakeRect(62, 8, textW, 18);
+    subLbl.font = [NSFont systemFontOfSize:12.5 weight:NSFontWeightRegular];
+    subLbl.textColor = [NSColor colorWithSRGBRed:0.80 green:0.85 blue:0.93 alpha:0.95];
     subLbl.lineBreakMode = NSLineBreakByTruncatingTail;
     [cell addSubview:subLbl];
 
-    NSTextField *badgeLbl = [NSTextField labelWithString:entry.badge ?: @""];
-    badgeLbl.frame = NSMakeRect(526, 17, 94, 22);
-    badgeLbl.font = [NSFont monospacedSystemFontOfSize:12.0 weight:NSFontWeightBold];
-    badgeLbl.textColor = [NSColor secondaryLabelColor];
-    badgeLbl.alignment = NSTextAlignmentRight;
-    [cell addSubview:badgeLbl];
+    if (entry.badge.length > 0) {
+        NSRect pillRect = entry.canDelete ? NSMakeRect(498, 16, 86, 26) : NSMakeRect(566, 16, 94, 26);
+        NSView *pill = [[NSView alloc] initWithFrame:pillRect];
+        pill.wantsLayer = YES;
+        pill.layer.cornerRadius = 6.0;
+        pill.layer.backgroundColor = entry.isDestructive
+            ? [[NSColor colorWithSRGBRed:0.90 green:0.24 blue:0.24 alpha:0.20] CGColor]
+            : [[NSColor colorWithCalibratedWhite:1.0 alpha:0.11] CGColor];
+        pill.layer.borderWidth = 1.0;
+        pill.layer.borderColor = entry.isDestructive
+            ? [[NSColor colorWithSRGBRed:0.98 green:0.42 blue:0.42 alpha:0.50] CGColor]
+            : [[NSColor colorWithCalibratedWhite:1.0 alpha:0.22] CGColor];
+
+        NSTextField *badgeLbl = [NSTextField labelWithString:entry.badge];
+        badgeLbl.frame = NSMakeRect(4, 4, pillRect.size.width - 8, 18);
+        badgeLbl.font = [NSFont monospacedSystemFontOfSize:11.5 weight:NSFontWeightBold];
+        badgeLbl.textColor = entry.isDestructive
+            ? [NSColor colorWithSRGBRed:1.0 green:0.82 blue:0.82 alpha:1.0]
+            : [NSColor colorWithCalibratedWhite:0.95 alpha:1.0];
+        badgeLbl.alignment = NSTextAlignmentCenter;
+        badgeLbl.lineBreakMode = NSLineBreakByTruncatingTail;
+        [pill addSubview:badgeLbl];
+        [cell addSubview:pill];
+    }
+
+    if (entry.canDelete) {
+        NSButton *delBtn = [[NSButton alloc] initWithFrame:NSMakeRect(592, 15, 68, 28)];
+        delBtn.bordered = NO;
+        delBtn.buttonType = NSButtonTypeMomentaryChange;
+        delBtn.refusesFirstResponder = YES;
+        delBtn.wantsLayer = YES;
+        delBtn.layer.cornerRadius = 6.0;
+        delBtn.layer.backgroundColor = [[NSColor colorWithSRGBRed:0.90 green:0.24 blue:0.24 alpha:0.25] CGColor];
+        delBtn.layer.borderWidth = 1.0;
+        delBtn.layer.borderColor = [[NSColor colorWithSRGBRed:0.98 green:0.42 blue:0.42 alpha:0.62] CGColor];
+        NSMutableParagraphStyle *ps = [[NSMutableParagraphStyle alloc] init];
+        ps.alignment = NSTextAlignmentCenter;
+        NSString *delText = g_ui_is_zh ? @"删除" : @"Delete";
+        delBtn.attributedTitle = [[NSAttributedString alloc] initWithString:delText attributes:@{
+            NSForegroundColorAttributeName: [NSColor colorWithSRGBRed:1.0 green:0.82 blue:0.82 alpha:0.98],
+            NSFontAttributeName: [NSFont systemFontOfSize:12.0 weight:NSFontWeightSemibold],
+            NSParagraphStyleAttributeName: ps,
+        }];
+        delBtn.tag = row;
+        delBtn.target = self;
+        delBtn.action = @selector(onDeleteRowClicked:);
+        [cell addSubview:delBtn];
+    }
 
     return cell;
 }
@@ -1594,9 +1792,8 @@ static SSPaletteController *ensure_palette(void) {
     return g_palette;
 }
 
-void ss_set_palette_items(const CPaletteItem *items, int32_t count) {
+void ss_set_palette_items(const CPaletteItem *items, int32_t count, int32_t preferred_row) {
     @autoreleasepool {
-        SSPaletteController *p = ensure_palette();
         NSMutableArray<SSPaletteEntry *> *arr = [NSMutableArray arrayWithCapacity:(NSUInteger)MAX(0, count)];
         for (int32_t i = 0; i < count; i++) {
             SSPaletteEntry *e = [[SSPaletteEntry alloc] init];
@@ -1604,12 +1801,26 @@ void ss_set_palette_items(const CPaletteItem *items, int32_t count) {
             e.subtitle = items[i].subtitle ? [NSString stringWithUTF8String:items[i].subtitle] : @"";
             e.badge = items[i].badge ? [NSString stringWithUTF8String:items[i].badge] : @"";
             e.appPath = items[i].app_path ? [NSString stringWithUTF8String:items[i].app_path] : @"";
+            e.canDelete = (items[i].can_delete != 0);
+            e.isDestructive = (items[i].is_destructive != 0);
             [arr addObject:e];
         }
-        p.items = arr;
-        [p.tableView reloadData];
-        if (arr.count > 0) {
-            [p.tableView selectRowIndexes:[NSIndexSet indexSetWithIndex:0] byExtendingSelection:NO];
+        void (^applyBlock)(void) = ^{
+            SSPaletteController *p = ensure_palette();
+            p.items = arr;
+            [p.tableView reloadData];
+            if (arr.count > 0) {
+                NSInteger target = preferred_row;
+                if (target < 0) target = 0;
+                if (target >= (NSInteger)arr.count) target = (NSInteger)arr.count - 1;
+                [p.tableView selectRowIndexes:[NSIndexSet indexSetWithIndex:(NSUInteger)target] byExtendingSelection:NO];
+                [p.tableView scrollRowToVisible:target];
+            }
+        };
+        if ([NSThread isMainThread]) {
+            applyBlock();
+        } else {
+            dispatch_async(dispatch_get_main_queue(), applyBlock);
         }
     }
 }
@@ -1669,9 +1880,10 @@ static NSString *canonical_key_from_keycode(unsigned short kc) {
 }
 
 static NSString *pretty_combo_display(NSString *canonical) {
-    if (!canonical || canonical.length == 0) return @"Click to record";
+    NSString *emptyTitle = g_ui_is_zh ? @"点击录制" : @"Click to record";
+    if (!canonical || canonical.length == 0) return emptyTitle;
     NSArray<NSString *> *parts = [canonical componentsSeparatedByString:@"+"];
-    if (parts.count == 0) return @"Click to record";
+    if (parts.count == 0) return emptyTitle;
     NSMutableString *out = [NSMutableString string];
     BOOL hasCtrl = NO, hasAlt = NO, hasShift = NO, hasCmd = NO;
     for (NSUInteger i = 0; i + 1 < parts.count; i++) {
@@ -1707,6 +1919,7 @@ static __weak SSShortcutRecorderButton *g_active_recorder = nil;
 @property(nonatomic, strong) id keyMonitor;
 - (void)setComboValue:(NSString *)combo;
 - (void)stopRecording;
+- (void)refreshLocalizedTitle;
 @end
 
 @implementation SSShortcutRecorderButton
@@ -1719,9 +1932,17 @@ static __weak SSShortcutRecorderButton *g_active_recorder = nil;
         self.target = self;
         self.action = @selector(toggleRecording:);
         _canonicalCombo = @"";
-        self.title = @"Click to record";
+        self.title = pretty_combo_display(@"");
     }
     return self;
+}
+
+- (void)refreshLocalizedTitle {
+    if (_recording) {
+        self.title = g_ui_is_zh ? @"请按快捷键… (Esc)" : @"Press keys… (Esc)";
+    } else {
+        self.title = pretty_combo_display(_canonicalCombo);
+    }
 }
 
 - (void)setComboValue:(NSString *)combo {
@@ -1758,7 +1979,7 @@ static __weak SSShortcutRecorderButton *g_active_recorder = nil;
     }
     _recording = YES;
     g_active_recorder = self;
-    self.title = @"Press keys… (Esc)";
+    self.title = g_ui_is_zh ? @"请按快捷键… (Esc)" : @"Press keys… (Esc)";
     if (g_on_settings_recording) {
         g_on_settings_recording(1);
     }
@@ -1793,6 +2014,22 @@ static __weak SSShortcutRecorderButton *g_active_recorder = nil;
 
 @end
 
+@interface SSFlippedView : NSView
+@end
+@implementation SSFlippedView
+- (BOOL)isFlipped { return YES; }
+@end
+
+@interface SSSessionRowModel : NSObject
+@property(nonatomic, copy) NSString *name;
+@property(nonatomic, copy) NSString *slotBadge;
+@property(nonatomic, copy) NSString *summary;
+@property(nonatomic, assign) int32_t slot;
+@property(nonatomic, assign) int32_t windowCount;
+@end
+@implementation SSSessionRowModel
+@end
+
 @interface SSQuickLaunchRowModel : NSObject
 @property(nonatomic, assign) BOOL enabled;
 @property(nonatomic, copy) NSString *name;
@@ -1806,22 +2043,59 @@ static __weak SSShortcutRecorderButton *g_active_recorder = nil;
 @property(nonatomic, strong) NSWindow *window;
 @property(nonatomic, copy) NSString *configDir;
 
-// General controls
+// Tabs
+@property(nonatomic, strong) NSTabViewItem *tabGen;
+@property(nonatomic, strong) NSTabViewItem *tabSessions;
+@property(nonatomic, strong) NSTabViewItem *tabKeys;
+@property(nonatomic, strong) NSTabViewItem *tabQL;
+
+// General labels & controls
+@property(nonatomic, strong) NSTextField *lblGenSec1;
+@property(nonatomic, strong) NSTextField *lblLanguage;
+@property(nonatomic, strong) NSPopUpButton *popLanguage;
 @property(nonatomic, strong) NSButton *chkAutoLaunch;
 @property(nonatomic, strong) NSButton *chkShowMenuIcon;
+@property(nonatomic, strong) NSTextField *lblMenuTip;
+@property(nonatomic, strong) NSTextField *lblGenSec2;
+@property(nonatomic, strong) NSTextField *lblOtherApps;
+@property(nonatomic, strong) NSPopUpButton *popOtherApps;
 @property(nonatomic, strong) NSButton *chkCloseFinder;
 @property(nonatomic, strong) NSButton *chkLockSpaces;
-@property(nonatomic, strong) NSPopUpButton *popOtherApps;
+@property(nonatomic, strong) NSTextField *lblGenSec3;
 @property(nonatomic, strong) NSButton *chkLeftOpt;
+@property(nonatomic, strong) NSTextField *lblLeftOptCount;
 @property(nonatomic, strong) NSPopUpButton *popLeftOptCount;
+@property(nonatomic, strong) NSButton *btnOpenCfg;
 
-// Shortcuts controls
+// Sessions tab controls
+@property(nonatomic, strong) NSTextField *lblSessHeader;
+@property(nonatomic, strong) NSMutableArray<SSSessionRowModel *> *sessModels;
+@property(nonatomic, strong) SSFlippedView *sessContainer;
+@property(nonatomic, strong) NSButton *btnSaveNewSession;
+@property(nonatomic, strong) NSTextField *lblBackupTip;
+
+// Shortcuts labels & controls
+@property(nonatomic, strong) NSTextField *lblKeyHeader;
+@property(nonatomic, strong) NSTextField *lblPalette;
+@property(nonatomic, strong) NSTextField *lblSave;
+@property(nonatomic, strong) NSTextField *lblDelete;
+@property(nonatomic, strong) NSTextField *lblReminder;
+@property(nonatomic, strong) NSTextField *lblReload;
+@property(nonatomic, strong) NSTextField *lblSlotMods;
 @property(nonatomic, strong) SSShortcutRecorderButton *recPalette;
 @property(nonatomic, strong) SSShortcutRecorderButton *recSave;
+@property(nonatomic, strong) SSShortcutRecorderButton *recDelete;
 @property(nonatomic, strong) SSShortcutRecorderButton *recReminder;
 @property(nonatomic, strong) SSShortcutRecorderButton *recReload;
 @property(nonatomic, strong) NSPopUpButton *popSlotMods;
 @property(nonatomic, strong) NSButton *chkWindowSnap;
+@property(nonatomic, strong) NSTextField *lblSnapLeft;
+@property(nonatomic, strong) NSTextField *lblSnapRight;
+@property(nonatomic, strong) NSTextField *lblSnapTop;
+@property(nonatomic, strong) NSTextField *lblSnapBottom;
+@property(nonatomic, strong) NSTextField *lblSnapMax;
+@property(nonatomic, strong) NSTextField *lblSnapThird;
+@property(nonatomic, strong) NSTextField *lblSnapTwoThirds;
 @property(nonatomic, strong) SSShortcutRecorderButton *recSnapLeft;
 @property(nonatomic, strong) SSShortcutRecorderButton *recSnapRight;
 @property(nonatomic, strong) SSShortcutRecorderButton *recSnapTop;
@@ -1829,14 +2103,24 @@ static __weak SSShortcutRecorderButton *g_active_recorder = nil;
 @property(nonatomic, strong) SSShortcutRecorderButton *recSnapMax;
 @property(nonatomic, strong) SSShortcutRecorderButton *recSnapThird;
 @property(nonatomic, strong) SSShortcutRecorderButton *recSnapTwoThirds;
+@property(nonatomic, strong) NSButton *btnReset;
 
 // Quick Launch controls
+@property(nonatomic, strong) NSTextField *lblQLHeader;
+@property(nonatomic, strong) NSButton *btnAddQL;
 @property(nonatomic, strong) NSMutableArray<SSQuickLaunchRowModel *> *qlModels;
-@property(nonatomic, strong) NSView *qlContainer;
+@property(nonatomic, strong) SSFlippedView *qlContainer;
 @property(nonatomic, strong) NSMutableArray<NSButton *> *qlCheckboxes;
 @property(nonatomic, strong) NSMutableArray<NSTextField *> *qlNameFields;
 @property(nonatomic, strong) NSMutableArray<NSTextField *> *qlTargetFields;
 @property(nonatomic, strong) NSMutableArray<SSShortcutRecorderButton *> *qlRecorders;
+
+// Footer buttons
+@property(nonatomic, strong) NSButton *btnCancel;
+@property(nonatomic, strong) NSButton *btnSave;
+
+- (void)applyLanguage:(BOOL)isZh;
+- (void)loadSessionsFromModel:(const CSettingsModel *)m;
 @end
 
 @implementation SSSettingsController
@@ -1859,6 +2143,7 @@ static NSTextField *make_label(NSString *text, NSRect frame, BOOL bold) {
 - (instancetype)init {
     self = [super init];
     if (self) {
+        _sessModels = [NSMutableArray array];
         _qlModels = [NSMutableArray array];
         _qlCheckboxes = [NSMutableArray array];
         _qlNameFields = [NSMutableArray array];
@@ -1870,7 +2155,6 @@ static NSTextField *make_label(NSString *text, NSRect frame, BOOL bold) {
                                               styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable
                                                 backing:NSBackingStoreBuffered
                                                   defer:NO];
-        _window.title = @"Spacemux Settings & Shortcuts";
         _window.delegate = self;
         _window.releasedWhenClosed = NO;
 
@@ -1878,150 +2162,410 @@ static NSTextField *make_label(NSString *text, NSRect frame, BOOL bold) {
         NSTabView *tabs = [[NSTabView alloc] initWithFrame:NSMakeRect(16, 56, 608, 450)];
 
         // ---- Tab 1: General ----
-        NSTabViewItem *tabGen = [[NSTabViewItem alloc] initWithIdentifier:@"general"];
-        tabGen.label = @"General 通用";
+        _tabGen = [[NSTabViewItem alloc] initWithIdentifier:@"general"];
         NSView *genView = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 588, 405)];
 
-        [genView addSubview:make_label(@"Startup & Menu Bar", NSMakeRect(20, 368, 300, 20), YES)];
-        _chkAutoLaunch = make_checkbox(@"Launch Spacemux automatically at login (开机自动启动)", NSMakeRect(24, 338, 520, 22));
-        _chkShowMenuIcon = make_checkbox(@"Show Spacemux icon in macOS Menu Bar (显示顶部菜单栏图标)", NSMakeRect(24, 310, 520, 22));
+        _lblGenSec1 = make_label(@"", NSMakeRect(20, 370, 420, 20), YES);
+        [genView addSubview:_lblGenSec1];
+
+        _lblLanguage = make_label(@"", NSMakeRect(24, 340, 140, 20), NO);
+        [genView addSubview:_lblLanguage];
+        _popLanguage = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(168, 336, 170, 26) pullsDown:NO];
+        [_popLanguage addItemsWithTitles:@[@"中文", @"English"]];
+        _popLanguage.target = self;
+        _popLanguage.action = @selector(onLanguagePopupChanged:);
+        [genView addSubview:_popLanguage];
+
+        _chkAutoLaunch = make_checkbox(@"", NSMakeRect(24, 308, 530, 22));
+        _chkShowMenuIcon = make_checkbox(@"", NSMakeRect(24, 280, 530, 22));
         [genView addSubview:_chkAutoLaunch];
         [genView addSubview:_chkShowMenuIcon];
-        [genView addSubview:make_label(@"Tip: If hidden, reopen Spacemux.app anytime to open Settings and re-enable the icon.", NSMakeRect(42, 288, 520, 18), NO)];
+        _lblMenuTip = make_label(@"", NSMakeRect(42, 258, 530, 18), NO);
+        [genView addSubview:_lblMenuTip];
 
-        [genView addSubview:make_label(@"Session Restore Behavior", NSMakeRect(20, 248, 300, 20), YES)];
-        [genView addSubview:make_label(@"Other running apps not in target session:", NSMakeRect(24, 218, 270, 20), NO)];
-        _popOtherApps = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(298, 214, 250, 26) pullsDown:NO];
-        [_popOtherApps addItemsWithTitles:@[
-            @"Quit unused apps (退出释放内存)",
-            @"Hide unused apps (后台隐藏)",
-            @"Keep untouched (保持不动)"
-        ]];
+        _lblGenSec2 = make_label(@"", NSMakeRect(20, 222, 380, 20), YES);
+        [genView addSubview:_lblGenSec2];
+        _lblOtherApps = make_label(@"", NSMakeRect(24, 192, 240, 20), NO);
+        [genView addSubview:_lblOtherApps];
+        _popOtherApps = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(268, 188, 284, 26) pullsDown:NO];
+        [_popOtherApps addItemsWithTitles:@[@"", @"", @""]];
         [genView addSubview:_popOtherApps];
 
-        _chkCloseFinder = make_checkbox(@"Close stray Finder windows when switching sessions (切换时关闭多余 Finder)", NSMakeRect(24, 182, 540, 22));
-        _chkLockSpaces = make_checkbox(@"Lock macOS Mission Control Space order (禁止系统自动重排桌面顺序)", NSMakeRect(24, 154, 540, 22));
+        _chkCloseFinder = make_checkbox(@"", NSMakeRect(24, 158, 530, 22));
+        _chkLockSpaces = make_checkbox(@"", NSMakeRect(24, 130, 530, 22));
         [genView addSubview:_chkCloseFinder];
         [genView addSubview:_chkLockSpaces];
 
-        [genView addSubview:make_label(@"Left-Option Desktop Switcher", NSMakeRect(20, 114, 340, 20), YES)];
-        _chkLeftOpt = make_checkbox(@"Enable Left Option + 1..N instant Space switching (仅拦截左 Option)", NSMakeRect(24, 84, 540, 22));
+        _lblGenSec3 = make_label(@"", NSMakeRect(20, 94, 380, 20), YES);
+        [genView addSubview:_lblGenSec3];
+        _chkLeftOpt = make_checkbox(@"", NSMakeRect(24, 66, 366, 22));
         [genView addSubview:_chkLeftOpt];
-        [genView addSubview:make_label(@"Desktop count (左 Option + 1..N 数量):", NSMakeRect(42, 54, 260, 20), NO)];
-        _popLeftOptCount = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(306, 50, 90, 26) pullsDown:NO];
+        _lblLeftOptCount = make_label(@"", NSMakeRect(396, 66, 72, 20), NO);
+        [genView addSubview:_lblLeftOptCount];
+        _popLeftOptCount = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(472, 62, 76, 26) pullsDown:NO];
         for (int i = 1; i <= 9; i++) {
             [_popLeftOptCount addItemWithTitle:[NSString stringWithFormat:@"%d", i]];
         }
         [genView addSubview:_popLeftOptCount];
 
-        NSButton *btnOpenCfg = [NSButton buttonWithTitle:@"Open Config Folder (~/.config/spacemux)" target:self action:@selector(onOpenConfigFolder:)];
-        btnOpenCfg.frame = NSMakeRect(20, 12, 280, 28);
-        [genView addSubview:btnOpenCfg];
+        _btnOpenCfg = [NSButton buttonWithTitle:@"" target:self action:@selector(onOpenConfigFolder:)];
+        _btnOpenCfg.frame = NSMakeRect(20, 14, 290, 28);
+        [genView addSubview:_btnOpenCfg];
 
-        tabGen.view = genView;
-        [tabs addTabViewItem:tabGen];
+        _tabGen.view = genView;
+        [tabs addTabViewItem:_tabGen];
 
-        // ---- Tab 2: Shortcuts ----
-        NSTabViewItem *tabKeys = [[NSTabViewItem alloc] initWithIdentifier:@"shortcuts"];
-        tabKeys.label = @"Shortcuts 快捷键";
+        // ---- Tab 2: Sessions ----
+        _tabSessions = [[NSTabViewItem alloc] initWithIdentifier:@"sessions"];
+        NSView *sessView = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 588, 405)];
+        _lblSessHeader = make_label(@"", NSMakeRect(14, 372, 560, 20), YES);
+        [sessView addSubview:_lblSessHeader];
+
+        NSScrollView *sessScroll = [[NSScrollView alloc] initWithFrame:NSMakeRect(12, 50, 564, 314)];
+        sessScroll.hasVerticalScroller = YES;
+        sessScroll.borderType = NSBezelBorder;
+        _sessContainer = [[SSFlippedView alloc] initWithFrame:NSMakeRect(0, 0, 546, 312)];
+        sessScroll.documentView = _sessContainer;
+        [sessView addSubview:sessScroll];
+
+        _btnSaveNewSession = [NSButton buttonWithTitle:@"" target:self action:@selector(onSaveNewSession:)];
+        _btnSaveNewSession.frame = NSMakeRect(12, 12, 210, 28);
+        [sessView addSubview:_btnSaveNewSession];
+
+        _lblBackupTip = make_label(@"", NSMakeRect(236, 16, 340, 18), NO);
+        _lblBackupTip.alignment = NSTextAlignmentRight;
+        [sessView addSubview:_lblBackupTip];
+
+        _tabSessions.view = sessView;
+        [tabs addTabViewItem:_tabSessions];
+
+        // ---- Tab 3: Shortcuts ----
+        _tabKeys = [[NSTabViewItem alloc] initWithIdentifier:@"shortcuts"];
         NSView *keyView = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 588, 405)];
 
-        [keyView addSubview:make_label(@"Core Session & Reminder Hotkeys (click button to record)", NSMakeRect(16, 372, 540, 20), YES)];
-        _recPalette = [[SSShortcutRecorderButton alloc] initWithFrame:NSMakeRect(175, 340, 110, 26)];
-        _recSave = [[SSShortcutRecorderButton alloc] initWithFrame:NSMakeRect(458, 340, 110, 26)];
-        _recReminder = [[SSShortcutRecorderButton alloc] initWithFrame:NSMakeRect(175, 306, 110, 26)];
-        _recReload = [[SSShortcutRecorderButton alloc] initWithFrame:NSMakeRect(458, 306, 110, 26)];
+        _lblKeyHeader = make_label(@"", NSMakeRect(16, 374, 550, 20), YES);
+        [keyView addSubview:_lblKeyHeader];
 
-        [keyView addSubview:make_label(@"Session Palette:", NSMakeRect(18, 343, 150, 20), NO)];
-        [keyView addSubview:_recPalette];
-        [keyView addSubview:make_label(@"Save Session:", NSMakeRect(310, 343, 140, 20), NO)];
-        [keyView addSubview:_recSave];
-        [keyView addSubview:make_label(@"Quick Reminder:", NSMakeRect(18, 309, 150, 20), NO)];
-        [keyView addSubview:_recReminder];
-        [keyView addSubview:make_label(@"Reload Config:", NSMakeRect(310, 309, 140, 20), NO)];
-        [keyView addSubview:_recReload];
+        _recPalette = [[SSShortcutRecorderButton alloc] initWithFrame:NSMakeRect(175, 342, 110, 26)];
+        _recSave = [[SSShortcutRecorderButton alloc] initWithFrame:NSMakeRect(458, 342, 110, 26)];
+        _recDelete = [[SSShortcutRecorderButton alloc] initWithFrame:NSMakeRect(175, 310, 110, 26)];
+        _recReminder = [[SSShortcutRecorderButton alloc] initWithFrame:NSMakeRect(458, 310, 110, 26)];
+        _recReload = [[SSShortcutRecorderButton alloc] initWithFrame:NSMakeRect(175, 278, 110, 26)];
 
-        [keyView addSubview:make_label(@"Restore Slots 1..9 Modifiers:", NSMakeRect(18, 272, 195, 20), NO)];
-        _popSlotMods = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(216, 268, 210, 26) pullsDown:NO];
+        _lblPalette = make_label(@"", NSMakeRect(18, 345, 150, 20), NO);
+        _lblSave = make_label(@"", NSMakeRect(310, 345, 140, 20), NO);
+        _lblDelete = make_label(@"", NSMakeRect(18, 313, 150, 20), NO);
+        _lblReminder = make_label(@"", NSMakeRect(310, 313, 140, 20), NO);
+        _lblReload = make_label(@"", NSMakeRect(18, 281, 150, 20), NO);
+        _lblSlotMods = make_label(@"", NSMakeRect(310, 281, 96, 20), NO);
+
+        [keyView addSubview:_lblPalette]; [keyView addSubview:_recPalette];
+        [keyView addSubview:_lblSave]; [keyView addSubview:_recSave];
+        [keyView addSubview:_lblDelete]; [keyView addSubview:_recDelete];
+        [keyView addSubview:_lblReminder]; [keyView addSubview:_recReminder];
+        [keyView addSubview:_lblReload]; [keyView addSubview:_recReload];
+        [keyView addSubview:_lblSlotMods];
+
+        _popSlotMods = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(408, 277, 162, 26) pullsDown:NO];
         [_popSlotMods addItemsWithTitles:@[
-            @"\u2303\u2325\u2318 + 1..9 (ctrl+alt+cmd)",
-            @"\u2303\u2325 + 1..9 (ctrl+alt)",
-            @"\u2325\u21e7\u2318 + 1..9 (alt+shift+cmd)",
-            @"\u2303\u21e7\u2318 + 1..9 (ctrl+shift+cmd)"
+            @"\u2303\u2325\u2318 + 1..9",
+            @"\u2303\u2325 + 1..9",
+            @"\u2325\u21e7\u2318 + 1..9",
+            @"\u2303\u21e7\u2318 + 1..9"
         ]];
         [keyView addSubview:_popSlotMods];
 
-        NSBox *sep1 = [[NSBox alloc] initWithFrame:NSMakeRect(16, 250, 556, 1)];
+        NSBox *sep1 = [[NSBox alloc] initWithFrame:NSMakeRect(16, 258, 556, 1)];
         sep1.boxType = NSBoxSeparator;
         [keyView addSubview:sep1];
 
-        _chkWindowSnap = make_checkbox(@"Enable Built-in 0ms Window Snapping (启用内置极速分屏)", NSMakeRect(18, 218, 460, 22));
+        _chkWindowSnap = make_checkbox(@"", NSMakeRect(18, 228, 520, 22));
         [keyView addSubview:_chkWindowSnap];
 
-        _recSnapLeft = [[SSShortcutRecorderButton alloc] initWithFrame:NSMakeRect(175, 182, 110, 26)];
-        _recSnapRight = [[SSShortcutRecorderButton alloc] initWithFrame:NSMakeRect(458, 182, 110, 26)];
-        _recSnapTop = [[SSShortcutRecorderButton alloc] initWithFrame:NSMakeRect(175, 148, 110, 26)];
-        _recSnapBottom = [[SSShortcutRecorderButton alloc] initWithFrame:NSMakeRect(458, 148, 110, 26)];
-        _recSnapMax = [[SSShortcutRecorderButton alloc] initWithFrame:NSMakeRect(175, 114, 110, 26)];
-        _recSnapThird = [[SSShortcutRecorderButton alloc] initWithFrame:NSMakeRect(458, 114, 110, 26)];
-        _recSnapTwoThirds = [[SSShortcutRecorderButton alloc] initWithFrame:NSMakeRect(175, 80, 110, 26)];
+        _recSnapLeft = [[SSShortcutRecorderButton alloc] initWithFrame:NSMakeRect(175, 194, 110, 26)];
+        _recSnapRight = [[SSShortcutRecorderButton alloc] initWithFrame:NSMakeRect(458, 194, 110, 26)];
+        _recSnapTop = [[SSShortcutRecorderButton alloc] initWithFrame:NSMakeRect(175, 162, 110, 26)];
+        _recSnapBottom = [[SSShortcutRecorderButton alloc] initWithFrame:NSMakeRect(458, 162, 110, 26)];
+        _recSnapMax = [[SSShortcutRecorderButton alloc] initWithFrame:NSMakeRect(175, 130, 110, 26)];
+        _recSnapThird = [[SSShortcutRecorderButton alloc] initWithFrame:NSMakeRect(458, 130, 110, 26)];
+        _recSnapTwoThirds = [[SSShortcutRecorderButton alloc] initWithFrame:NSMakeRect(175, 98, 110, 26)];
 
-        [keyView addSubview:make_label(@"Left Half (左半屏):", NSMakeRect(18, 185, 150, 20), NO)];
-        [keyView addSubview:_recSnapLeft];
-        [keyView addSubview:make_label(@"Right Half (右半屏):", NSMakeRect(310, 185, 140, 20), NO)];
-        [keyView addSubview:_recSnapRight];
-        [keyView addSubview:make_label(@"Top Half (上半屏):", NSMakeRect(18, 151, 150, 20), NO)];
-        [keyView addSubview:_recSnapTop];
-        [keyView addSubview:make_label(@"Bottom Half (下半屏):", NSMakeRect(310, 151, 140, 20), NO)];
-        [keyView addSubview:_recSnapBottom];
-        [keyView addSubview:make_label(@"Maximize (最大化):", NSMakeRect(18, 117, 150, 20), NO)];
-        [keyView addSubview:_recSnapMax];
-        [keyView addSubview:make_label(@"Cycle 1/3 (三分之一):", NSMakeRect(310, 117, 140, 20), NO)];
-        [keyView addSubview:_recSnapThird];
-        [keyView addSubview:make_label(@"Cycle 2/3 (三分之二):", NSMakeRect(18, 83, 150, 20), NO)];
-        [keyView addSubview:_recSnapTwoThirds];
+        _lblSnapLeft = make_label(@"", NSMakeRect(18, 197, 150, 20), NO);
+        _lblSnapRight = make_label(@"", NSMakeRect(310, 197, 140, 20), NO);
+        _lblSnapTop = make_label(@"", NSMakeRect(18, 165, 150, 20), NO);
+        _lblSnapBottom = make_label(@"", NSMakeRect(310, 165, 140, 20), NO);
+        _lblSnapMax = make_label(@"", NSMakeRect(18, 133, 150, 20), NO);
+        _lblSnapThird = make_label(@"", NSMakeRect(310, 133, 140, 20), NO);
+        _lblSnapTwoThirds = make_label(@"", NSMakeRect(18, 101, 150, 20), NO);
 
-        NSButton *btnReset = [NSButton buttonWithTitle:@"Reset Default Shortcuts (恢复默认快捷键)" target:self action:@selector(onResetDefaults:)];
-        btnReset.frame = NSMakeRect(18, 16, 260, 28);
-        [keyView addSubview:btnReset];
+        [keyView addSubview:_lblSnapLeft]; [keyView addSubview:_recSnapLeft];
+        [keyView addSubview:_lblSnapRight]; [keyView addSubview:_recSnapRight];
+        [keyView addSubview:_lblSnapTop]; [keyView addSubview:_recSnapTop];
+        [keyView addSubview:_lblSnapBottom]; [keyView addSubview:_recSnapBottom];
+        [keyView addSubview:_lblSnapMax]; [keyView addSubview:_recSnapMax];
+        [keyView addSubview:_lblSnapThird]; [keyView addSubview:_recSnapThird];
+        [keyView addSubview:_lblSnapTwoThirds]; [keyView addSubview:_recSnapTwoThirds];
 
-        tabKeys.view = keyView;
-        [tabs addTabViewItem:tabKeys];
+        _btnReset = [NSButton buttonWithTitle:@"" target:self action:@selector(onResetDefaults:)];
+        _btnReset.frame = NSMakeRect(18, 14, 220, 28);
+        [keyView addSubview:_btnReset];
 
-        // ---- Tab 3: Quick Launch ----
-        NSTabViewItem *tabQL = [[NSTabViewItem alloc] initWithIdentifier:@"quicklaunch"];
-        tabQL.label = @"Quick Launch 快捷启动";
+        _tabKeys.view = keyView;
+        [tabs addTabViewItem:_tabKeys];
+
+        // ---- Tab 4: Quick Launch ----
+        _tabQL = [[NSTabViewItem alloc] initWithIdentifier:@"quicklaunch"];
         NSView *qlView = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 588, 405)];
-        [qlView addSubview:make_label(@"Instant App / Folder / URL Hotkeys (e.g. \u2325\u2318W Finder, \u2318L App Library)", NSMakeRect(14, 372, 560, 20), YES)];
+        _lblQLHeader = make_label(@"", NSMakeRect(14, 372, 560, 20), YES);
+        [qlView addSubview:_lblQLHeader];
 
         NSScrollView *qlScroll = [[NSScrollView alloc] initWithFrame:NSMakeRect(12, 48, 564, 316)];
         qlScroll.hasVerticalScroller = YES;
         qlScroll.borderType = NSBezelBorder;
-        _qlContainer = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 546, 316)];
+        _qlContainer = [[SSFlippedView alloc] initWithFrame:NSMakeRect(0, 0, 546, 316)];
         qlScroll.documentView = _qlContainer;
         [qlView addSubview:qlScroll];
 
-        NSButton *btnAddQL = [NSButton buttonWithTitle:@"+ Add App / Folder Shortcut" target:self action:@selector(onAddQuickLaunch:)];
-        btnAddQL.frame = NSMakeRect(12, 10, 210, 28);
-        [qlView addSubview:btnAddQL];
+        _btnAddQL = [NSButton buttonWithTitle:@"" target:self action:@selector(onAddQuickLaunch:)];
+        _btnAddQL.frame = NSMakeRect(12, 10, 230, 28);
+        [qlView addSubview:_btnAddQL];
 
-        tabQL.view = qlView;
-        [tabs addTabViewItem:tabQL];
+        _tabQL.view = qlView;
+        [tabs addTabViewItem:_tabQL];
 
         [content addSubview:tabs];
 
         // Footer Save / Cancel
-        NSButton *btnCancel = [NSButton buttonWithTitle:@"Cancel" target:self action:@selector(onCancel:)];
-        btnCancel.frame = NSMakeRect(426, 14, 86, 30);
-        btnCancel.keyEquivalent = @"\033";
-        [content addSubview:btnCancel];
+        _btnCancel = [NSButton buttonWithTitle:@"" target:self action:@selector(onCancel:)];
+        _btnCancel.frame = NSMakeRect(426, 14, 86, 30);
+        _btnCancel.keyEquivalent = @"\033";
+        [content addSubview:_btnCancel];
 
-        NSButton *btnSave = [NSButton buttonWithTitle:@"Save & Apply" target:self action:@selector(onSave:)];
-        btnSave.frame = NSMakeRect(518, 14, 106, 30);
-        btnSave.keyEquivalent = @"\r";
-        [content addSubview:btnSave];
+        _btnSave = [NSButton buttonWithTitle:@"" target:self action:@selector(onSave:)];
+        _btnSave.frame = NSMakeRect(518, 14, 106, 30);
+        _btnSave.keyEquivalent = @"\r";
+        [content addSubview:_btnSave];
+
+        [self applyLanguage:(g_ui_is_zh != 0)];
     }
     return self;
+}
+
+- (void)applyLanguage:(BOOL)isZh {
+    _window.title = isZh ? @"Spacemux 设置与快捷键" : @"Spacemux Settings & Shortcuts";
+
+    _tabGen.label = isZh ? @"通用" : @"General";
+    _tabSessions.label = isZh ? @"会话管理" : @"Sessions";
+    _tabKeys.label = isZh ? @"快捷键" : @"Shortcuts";
+    _tabQL.label = isZh ? @"快捷启动" : @"Quick Launch";
+
+    _lblGenSec1.stringValue = isZh ? @"启动、菜单栏与语言" : @"Startup, Menu Bar & Language";
+    _lblLanguage.stringValue = isZh ? @"界面语言:" : @"Interface Language:";
+    [_popLanguage selectItemAtIndex:(isZh ? 0 : 1)];
+    _chkAutoLaunch.title = isZh ? @"登录 macOS 时自动启动 Spacemux" : @"Launch Spacemux automatically at login";
+    _chkShowMenuIcon.title = isZh ? @"在顶部菜单栏显示 Spacemux 图标" : @"Show Spacemux icon in macOS Menu Bar";
+    _lblMenuTip.stringValue = isZh
+        ? @"提示：隐藏图标后，随时重新打开 Spacemux.app 即可唤出此设置窗口。"
+        : @"Tip: If hidden, reopen Spacemux.app anytime to open this Settings window.";
+
+    _lblGenSec2.stringValue = isZh ? @"会话恢复行为" : @"Session Restore Behavior";
+    _lblOtherApps.stringValue = isZh ? @"未在目标会话中的其他应用:" : @"Other running apps not in session:";
+    NSInteger oaIdx = _popOtherApps.indexOfSelectedItem;
+    if (oaIdx < 0 || oaIdx > 2) oaIdx = 0;
+    [_popOtherApps removeAllItems];
+    [_popOtherApps addItemsWithTitles:isZh
+        ? @[@"自动退出（释放内存，桌面最干净）", @"后台隐藏（保留未保存文档）", @"保持不动"]
+        : @[@"Quit unused apps (frees RAM)", @"Hide unused apps in background", @"Leave untouched"]];
+    [_popOtherApps selectItemAtIndex:oaIdx];
+
+    _chkCloseFinder.title = isZh
+        ? @"切换桌面会话时自动关闭多余的访达 (Finder) 窗口"
+        : @"Close stray Finder windows when switching sessions";
+    _chkLockSpaces.title = isZh
+        ? @"锁定桌面空间顺序（禁止 macOS 自动重排桌面 1..9）"
+        : @"Lock Mission Control Space order (prevent MRU shuffling)";
+
+    _lblGenSec3.stringValue = isZh ? @"左 Option 极速切换桌面" : @"Left-Option Space Switcher";
+    _chkLeftOpt.title = isZh
+        ? @"启用 左 Option + 1..N 秒切桌面（不占用右 Option）"
+        : @"Enable Left Option + 1..N Space switch (Right untouched)";
+    _lblLeftOptCount.stringValue = isZh ? @"桌面数量:" : @"Spaces:";
+    _btnOpenCfg.title = isZh ? @"打开配置目录 (~/.config/spacemux)" : @"Open Config Folder (~/.config/spacemux)";
+
+    // Sessions tab
+    _lblSessHeader.stringValue = isZh
+        ? @"已保存的桌面会话（点击「切换」恢复布局，点击「删除」移除快照）"
+        : @"Saved Desktop Sessions (click Attach to restore, or Delete to remove)";
+    _btnSaveNewSession.title = isZh ? @"+ 保存当前桌面会话…" : @"+ Save Current Desktop…";
+    _lblBackupTip.stringValue = isZh
+        ? @"自动备份: ~/.config/spacemux/backups/"
+        : @"Auto-backups: ~/.config/spacemux/backups/";
+
+    // Shortcuts tab
+    _lblKeyHeader.stringValue = isZh
+        ? @"核心会话与提醒快捷键（点击按钮即可录制）"
+        : @"Core Session & Reminder Hotkeys (click button to record)";
+    _lblPalette.stringValue = isZh ? @"会话面板:" : @"Session Palette:";
+    _lblSave.stringValue = isZh ? @"保存会话:" : @"Save Session:";
+    _lblDelete.stringValue = isZh ? @"删除会话:" : @"Delete Session:";
+    _lblReminder.stringValue = isZh ? @"快速提醒:" : @"Quick Reminder:";
+    _lblReload.stringValue = isZh ? @"重载配置:" : @"Reload Config:";
+    _lblSlotMods.stringValue = isZh ? @"槽位修饰键:" : @"Slot 1..9 Mods:";
+    _chkWindowSnap.title = isZh ? @"启用内置 0ms 窗口分屏热键" : @"Enable Built-in 0ms Window Snapping";
+    _lblSnapLeft.stringValue = isZh ? @"左半屏:" : @"Left Half:";
+    _lblSnapRight.stringValue = isZh ? @"右半屏:" : @"Right Half:";
+    _lblSnapTop.stringValue = isZh ? @"上半屏:" : @"Top Half:";
+    _lblSnapBottom.stringValue = isZh ? @"下半屏:" : @"Bottom Half:";
+    _lblSnapMax.stringValue = isZh ? @"最大化:" : @"Maximize:";
+    _lblSnapThird.stringValue = isZh ? @"循环 1/3:" : @"Cycle 1/3:";
+    _lblSnapTwoThirds.stringValue = isZh ? @"循环 2/3:" : @"Cycle 2/3:";
+    _btnReset.title = isZh ? @"恢复默认快捷键" : @"Reset Default Shortcuts";
+
+    NSArray<SSShortcutRecorderButton *> *allRecs = @[
+        _recPalette, _recSave, _recDelete, _recReminder, _recReload,
+        _recSnapLeft, _recSnapRight, _recSnapTop, _recSnapBottom,
+        _recSnapMax, _recSnapThird, _recSnapTwoThirds
+    ];
+    for (SSShortcutRecorderButton *r in allRecs) {
+        [r refreshLocalizedTitle];
+    }
+
+    // Quick Launch tab
+    _lblQLHeader.stringValue = isZh
+        ? @"自定义应用 / 文件夹 / 网址热键（如 ⌥⌘W 打开下载目录，⌘L 打开应用库）"
+        : @"Custom App / Folder / URL Hotkeys (e.g. \u2325\u2318W Finder, \u2318L App Library)";
+    _btnAddQL.title = isZh ? @"+ 添加应用 / 文件夹快捷键" : @"+ Add App / Folder Shortcut";
+
+    _btnCancel.title = isZh ? @"取消" : @"Cancel";
+    _btnSave.title = isZh ? @"保存并应用" : @"Save & Apply";
+
+    [self rebuildSessionRows];
+    [self syncQuickLaunchInputsToModels];
+    [self rebuildQuickLaunchRows];
+}
+
+- (void)onLanguagePopupChanged:(id)sender {
+    (void)sender;
+    BOOL isZh = (_popLanguage.indexOfSelectedItem == 0);
+    g_ui_is_zh = isZh ? 1 : 0;
+    [self applyLanguage:isZh];
+    if (g_on_language_change) {
+        g_on_language_change(isZh ? 0 : 1);
+    }
+}
+
+- (void)rebuildSessionRows {
+    for (NSView *sub in [_sessContainer.subviews copy]) {
+        [sub removeFromSuperview];
+    }
+    BOOL isZh = (g_ui_is_zh != 0);
+
+    if (_sessModels.count == 0) {
+        _sessContainer.frame = NSMakeRect(0, 0, 546, 310);
+        NSTextField *empty = [NSTextField labelWithString:isZh
+            ? @"暂无已保存的会话。按 ⌃⌥⌘S 或点击下方按钮即可保存当前桌面。"
+            : @"No saved sessions yet. Press \u2303\u2325\u2318S or click below to save your desktop."];
+        empty.frame = NSMakeRect(20, 136, 506, 24);
+        empty.alignment = NSTextAlignmentCenter;
+        empty.font = [NSFont systemFontOfSize:13.0];
+        empty.textColor = [NSColor secondaryLabelColor];
+        [_sessContainer addSubview:empty];
+        return;
+    }
+
+    CGFloat rowH = 56.0;
+    CGFloat totalH = MAX(310.0, (CGFloat)_sessModels.count * rowH + 14.0);
+    _sessContainer.frame = NSMakeRect(0, 0, 546, totalH);
+
+    for (NSUInteger i = 0; i < _sessModels.count; i++) {
+        SSSessionRowModel *m = _sessModels[i];
+        CGFloat y = 8.0 + (CGFloat)i * rowH;
+
+        NSView *card = [[NSView alloc] initWithFrame:NSMakeRect(8, y, 530, 48)];
+        card.wantsLayer = YES;
+        card.layer.cornerRadius = 8.0;
+        card.layer.backgroundColor = [[NSColor colorWithCalibratedWhite:0.5 alpha:0.08] CGColor];
+        card.layer.borderWidth = 1.0;
+        card.layer.borderColor = [[NSColor separatorColor] CGColor];
+
+        NSTextField *nameLbl = [NSTextField labelWithString:m.name ?: @""];
+        nameLbl.frame = NSMakeRect(12, 24, 210, 18);
+        nameLbl.font = [NSFont systemFontOfSize:13.5 weight:NSFontWeightSemibold];
+        nameLbl.textColor = [NSColor labelColor];
+        nameLbl.lineBreakMode = NSLineBreakByTruncatingTail;
+        [card addSubview:nameLbl];
+
+        NSString *badgeText = m.slotBadge.length > 0 ? m.slotBadge : (isZh ? @"未分配槽位" : @"No slot");
+        NSTextField *slotLbl = [NSTextField labelWithString:badgeText];
+        slotLbl.frame = NSMakeRect(228, 24, 140, 18);
+        slotLbl.font = [NSFont monospacedSystemFontOfSize:11.5 weight:NSFontWeightMedium];
+        slotLbl.textColor = [NSColor secondaryLabelColor];
+        [card addSubview:slotLbl];
+
+        NSTextField *sumLbl = [NSTextField labelWithString:m.summary ?: @""];
+        sumLbl.frame = NSMakeRect(12, 6, 366, 16);
+        sumLbl.font = [NSFont systemFontOfSize:11.5];
+        sumLbl.textColor = [NSColor secondaryLabelColor];
+        sumLbl.lineBreakMode = NSLineBreakByTruncatingTail;
+        [card addSubview:sumLbl];
+
+        NSButton *attachBtn = [NSButton buttonWithTitle:isZh ? @"切换" : @"Attach" target:self action:@selector(onAttachSessionRow:)];
+        attachBtn.frame = NSMakeRect(386, 10, 66, 28);
+        attachBtn.tag = (NSInteger)i;
+        [card addSubview:attachBtn];
+
+        NSButton *delBtn = [NSButton buttonWithTitle:isZh ? @"删除" : @"Delete" target:self action:@selector(onDeleteSessionRow:)];
+        delBtn.frame = NSMakeRect(456, 10, 66, 28);
+        if (@available(macOS 11.0, *)) {
+            delBtn.contentTintColor = [NSColor systemRedColor];
+        }
+        delBtn.tag = (NSInteger)i;
+        [card addSubview:delBtn];
+
+        [_sessContainer addSubview:card];
+    }
+}
+
+- (void)onAttachSessionRow:(NSButton *)sender {
+    NSInteger idx = sender.tag;
+    if (idx < 0 || idx >= (NSInteger)_sessModels.count) return;
+    NSString *name = _sessModels[(NSUInteger)idx].name;
+    if (g_on_session_action && name.length > 0) {
+        g_on_session_action(0, [name UTF8String]);
+    }
+}
+
+- (void)onDeleteSessionRow:(NSButton *)sender {
+    NSInteger idx = sender.tag;
+    if (idx < 0 || idx >= (NSInteger)_sessModels.count) return;
+    NSString *name = _sessModels[(NSUInteger)idx].name;
+    if (g_on_session_action && name.length > 0) {
+        g_on_session_action(1, [name UTF8String]);
+    }
+}
+
+- (void)onSaveNewSession:(id)sender {
+    (void)sender;
+    if (g_on_session_action) {
+        g_on_session_action(2, "");
+    }
+}
+
+- (void)loadSessionsFromModel:(const CSettingsModel *)m {
+    if (!m) return;
+    [_sessModels removeAllObjects];
+    int32_t sc = m->session_count;
+    if (sc > 64) sc = 64;
+    for (int32_t i = 0; i < sc; i++) {
+        SSSessionRowModel *rm = [[SSSessionRowModel alloc] init];
+        rm.name = [NSString stringWithUTF8String:m->sessions[i].name];
+        rm.slotBadge = [NSString stringWithUTF8String:m->sessions[i].slot_badge];
+        rm.summary = [NSString stringWithUTF8String:m->sessions[i].summary];
+        rm.slot = m->sessions[i].slot;
+        rm.windowCount = m->sessions[i].window_count;
+        [_sessModels addObject:rm];
+    }
+    [self rebuildSessionRows];
 }
 
 - (void)syncQuickLaunchInputsToModels {
@@ -2043,13 +2587,14 @@ static NSTextField *make_label(NSString *text, NSRect frame, BOOL bold) {
     [_qlTargetFields removeAllObjects];
     [_qlRecorders removeAllObjects];
 
+    BOOL isZh = (g_ui_is_zh != 0);
     CGFloat rowH = 38.0;
     CGFloat totalH = MAX(314.0, (CGFloat)_qlModels.count * rowH + 12.0);
     _qlContainer.frame = NSMakeRect(0, 0, 546, totalH);
 
     for (NSUInteger i = 0; i < _qlModels.count; i++) {
         SSQuickLaunchRowModel *m = _qlModels[i];
-        CGFloat y = totalH - (CGFloat)(i + 1) * rowH - 4.0;
+        CGFloat y = 6.0 + (CGFloat)i * rowH;
 
         NSButton *chk = [NSButton checkboxWithTitle:@"" target:nil action:nil];
         chk.frame = NSMakeRect(8, y + 7, 20, 22);
@@ -2057,32 +2602,35 @@ static NSTextField *make_label(NSString *text, NSRect frame, BOOL bold) {
         [_qlContainer addSubview:chk];
         [_qlCheckboxes addObject:chk];
 
-        NSTextField *nameF = [[NSTextField alloc] initWithFrame:NSMakeRect(30, y + 6, 112, 24)];
+        NSTextField *nameF = [[NSTextField alloc] initWithFrame:NSMakeRect(30, y + 6, 104, 24)];
         nameF.stringValue = m.name ?: @"";
-        nameF.placeholderString = @"Label";
+        nameF.placeholderString = isZh ? @"名称" : @"Label";
         nameF.font = [NSFont systemFontOfSize:12.0];
         [_qlContainer addSubview:nameF];
         [_qlNameFields addObject:nameF];
 
-        NSTextField *targetF = [[NSTextField alloc] initWithFrame:NSMakeRect(148, y + 6, 198, 24)];
+        NSTextField *targetF = [[NSTextField alloc] initWithFrame:NSMakeRect(138, y + 6, 190, 24)];
         targetF.stringValue = m.target ?: @"";
-        targetF.placeholderString = @"/Applications/... or ~/Downloads";
+        targetF.placeholderString = isZh ? @"/Applications/... 或 ~/Downloads" : @"/Applications/... or ~/Downloads";
         targetF.font = [NSFont systemFontOfSize:11.5];
         [_qlContainer addSubview:targetF];
         [_qlTargetFields addObject:targetF];
 
         NSButton *pickBtn = [NSButton buttonWithTitle:@"…" target:self action:@selector(onPickTarget:)];
-        pickBtn.frame = NSMakeRect(350, y + 5, 34, 26);
+        pickBtn.frame = NSMakeRect(332, y + 5, 32, 26);
         pickBtn.tag = (NSInteger)i;
         [_qlContainer addSubview:pickBtn];
 
-        SSShortcutRecorderButton *rec = [[SSShortcutRecorderButton alloc] initWithFrame:NSMakeRect(388, y + 5, 116, 26)];
+        SSShortcutRecorderButton *rec = [[SSShortcutRecorderButton alloc] initWithFrame:NSMakeRect(368, y + 5, 114, 26)];
         [rec setComboValue:m.combo];
         [_qlContainer addSubview:rec];
         [_qlRecorders addObject:rec];
 
-        NSButton *delBtn = [NSButton buttonWithTitle:@"\u2715" target:self action:@selector(onRemoveQuickLaunch:)];
-        delBtn.frame = NSMakeRect(508, y + 5, 30, 26);
+        NSButton *delBtn = [NSButton buttonWithTitle:isZh ? @"删除" : @"Delete" target:self action:@selector(onRemoveQuickLaunch:)];
+        delBtn.frame = NSMakeRect(486, y + 5, 54, 26);
+        if (@available(macOS 11.0, *)) {
+            delBtn.contentTintColor = [NSColor systemRedColor];
+        }
         delBtn.tag = (NSInteger)i;
         [_qlContainer addSubview:delBtn];
     }
@@ -2090,6 +2638,7 @@ static NSTextField *make_label(NSString *text, NSRect frame, BOOL bold) {
 
 - (void)loadFromModel:(const CSettingsModel *)m {
     if (!m) return;
+    g_ui_is_zh = (m->language == 0) ? 1 : 0;
     _configDir = [NSString stringWithUTF8String:m->config_dir];
     _chkAutoLaunch.state = m->auto_launch ? NSControlStateValueOn : NSControlStateValueOff;
     _chkShowMenuIcon.state = m->show_menu_icon ? NSControlStateValueOn : NSControlStateValueOff;
@@ -2104,6 +2653,7 @@ static NSTextField *make_label(NSString *text, NSRect frame, BOOL bold) {
 
     [_recPalette setComboValue:[NSString stringWithUTF8String:m->palette_combo]];
     [_recSave setComboValue:[NSString stringWithUTF8String:m->save_combo]];
+    [_recDelete setComboValue:[NSString stringWithUTF8String:m->delete_combo]];
     [_recReminder setComboValue:[NSString stringWithUTF8String:m->reminder_combo]];
     [_recReload setComboValue:[NSString stringWithUTF8String:m->reload_combo]];
 
@@ -2133,7 +2683,8 @@ static NSTextField *make_label(NSString *text, NSRect frame, BOOL bold) {
         rm.combo = [NSString stringWithUTF8String:m->quick_launch[i].combo];
         [_qlModels addObject:rm];
     }
-    [self rebuildQuickLaunchRows];
+    [self loadSessionsFromModel:m];
+    [self applyLanguage:(g_ui_is_zh != 0)];
 }
 
 - (void)showCenteredWithModel:(const CSettingsModel *)m {
@@ -2154,6 +2705,7 @@ static NSTextField *make_label(NSString *text, NSRect frame, BOOL bold) {
     (void)sender;
     [_recPalette setComboValue:@"ctrl+alt+cmd+w"];
     [_recSave setComboValue:@"ctrl+alt+cmd+s"];
+    [_recDelete setComboValue:@"ctrl+alt+cmd+d"];
     [_recReminder setComboValue:@"alt+cmd+r"];
     [_recReload setComboValue:@"ctrl+alt+cmd+r"];
     [_popSlotMods selectItemAtIndex:0];
@@ -2175,7 +2727,7 @@ static NSTextField *make_label(NSString *text, NSRect frame, BOOL bold) {
     }
     SSQuickLaunchRowModel *rm = [[SSQuickLaunchRowModel alloc] init];
     rm.enabled = YES;
-    rm.name = @"New App";
+    rm.name = g_ui_is_zh ? @"新应用" : @"New App";
     rm.target = @"/Applications/";
     rm.combo = @"";
     [_qlModels addObject:rm];
@@ -2205,7 +2757,8 @@ static NSTextField *make_label(NSString *text, NSRect frame, BOOL bold) {
         NSString *p = panel.URL.path ?: @"";
         _qlModels[(NSUInteger)idx].target = p;
         NSString *base = [[p lastPathComponent] stringByDeletingPathExtension];
-        if (base.length > 0 && ([_qlModels[(NSUInteger)idx].name isEqualToString:@"New App"] || _qlModels[(NSUInteger)idx].name.length == 0)) {
+        NSString *curName = _qlModels[(NSUInteger)idx].name;
+        if (base.length > 0 && ([curName isEqualToString:@"New App"] || [curName isEqualToString:@"新应用"] || curName.length == 0)) {
             _qlModels[(NSUInteger)idx].name = base;
         }
         [self rebuildQuickLaunchRows];
@@ -2230,6 +2783,7 @@ static NSTextField *make_label(NSString *text, NSRect frame, BOOL bold) {
 
     CSettingsModel out;
     memset(&out, 0, sizeof(CSettingsModel));
+    out.language = (_popLanguage.indexOfSelectedItem == 0) ? 0 : 1;
     out.auto_launch = (_chkAutoLaunch.state == NSControlStateValueOn) ? 1 : 0;
     out.show_menu_icon = (_chkShowMenuIcon.state == NSControlStateValueOn) ? 1 : 0;
     out.other_apps_mode = (int32_t)_popOtherApps.indexOfSelectedItem;
@@ -2246,6 +2800,7 @@ static NSTextField *make_label(NSString *text, NSRect frame, BOOL bold) {
 
     copy_nsstring(_recPalette.canonicalCombo, out.palette_combo, sizeof(out.palette_combo));
     copy_nsstring(_recSave.canonicalCombo, out.save_combo, sizeof(out.save_combo));
+    copy_nsstring(_recDelete.canonicalCombo, out.delete_combo, sizeof(out.delete_combo));
     copy_nsstring(_recReminder.canonicalCombo, out.reminder_combo, sizeof(out.reminder_combo));
     copy_nsstring(_recReload.canonicalCombo, out.reload_combo, sizeof(out.reload_combo));
 
@@ -2279,6 +2834,18 @@ static NSTextField *make_label(NSString *text, NSRect frame, BOOL bold) {
 
 static SSSettingsController *g_settings = nil;
 
+void ss_set_ui_language(int32_t is_zh) {
+    g_ui_is_zh = is_zh ? 1 : 0;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (g_palette) {
+            [g_palette applyLanguage:(g_ui_is_zh != 0)];
+        }
+        if (g_settings) {
+            [g_settings applyLanguage:(g_ui_is_zh != 0)];
+        }
+    });
+}
+
 void ss_open_settings(const CSettingsModel *model) {
     if (!model) return;
     CSettingsModel copy = *model;
@@ -2287,6 +2854,16 @@ void ss_open_settings(const CSettingsModel *model) {
             g_settings = [[SSSettingsController alloc] init];
         }
         [g_settings showCenteredWithModel:&copy];
+    });
+}
+
+void ss_refresh_settings_sessions(const CSettingsModel *model) {
+    if (!model) return;
+    CSettingsModel copy = *model;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (g_settings) {
+            [g_settings loadSessionsFromModel:&copy];
+        }
     });
 }
 
@@ -2321,7 +2898,9 @@ void ss_open_settings(const CSettingsModel *model) {
 
 - (void)onMenuItem:(NSMenuItem *)sender {
     int32_t tag = (int32_t)sender.tag;
-    if (tag >= 1000) {
+    if (tag >= 2000) {
+        if (g_on_menu) g_on_menu(200, tag - 2000);
+    } else if (tag >= 1000) {
         if (g_on_menu) g_on_menu(100, tag - 1000);
     } else if (g_on_menu) {
         g_on_menu(tag, 0);
@@ -2356,11 +2935,14 @@ void ss_set_menu_icon_visible(int32_t visible) {
 }
 
 void ss_update_menu_state(
+    int32_t is_zh,
     int32_t auto_launch,
     const char *const *names,
     const int32_t *slots,
     int32_t count
 ) {
+    g_ui_is_zh = is_zh ? 1 : 0;
+    BOOL zh = (is_zh != 0);
     NSMutableArray<NSString *> *nameList = [NSMutableArray arrayWithCapacity:(NSUInteger)MAX(0, count)];
     NSMutableArray<NSNumber *> *slotList = [NSMutableArray arrayWithCapacity:(NSUInteger)MAX(0, count)];
     for (int32_t i = 0; i < count; i++) {
@@ -2372,19 +2954,19 @@ void ss_update_menu_state(
         if (!g_app_delegate || !g_app_delegate.statusItem) return;
         NSMenu *menu = [[NSMenu alloc] initWithTitle:@"Spacemux"];
 
-        NSMenuItem *pal = [[NSMenuItem alloc] initWithTitle:@"Open Session Palette…" action:@selector(onMenuItem:) keyEquivalent:@"w"];
+        NSMenuItem *pal = [[NSMenuItem alloc] initWithTitle:(zh ? @"打开会话面板…" : @"Open Session Palette…") action:@selector(onMenuItem:) keyEquivalent:@"w"];
         pal.keyEquivalentModifierMask = NSEventModifierFlagControl | NSEventModifierFlagOption | NSEventModifierFlagCommand;
         pal.target = g_app_delegate;
         pal.tag = 1;
         [menu addItem:pal];
 
-        NSMenuItem *rem = [[NSMenuItem alloc] initWithTitle:@"Quick Add Reminder…" action:@selector(onMenuItem:) keyEquivalent:@"r"];
+        NSMenuItem *rem = [[NSMenuItem alloc] initWithTitle:(zh ? @"快速添加提醒事项…" : @"Quick Add Reminder…") action:@selector(onMenuItem:) keyEquivalent:@"r"];
         rem.keyEquivalentModifierMask = NSEventModifierFlagOption | NSEventModifierFlagCommand;
         rem.target = g_app_delegate;
         rem.tag = 2;
         [menu addItem:rem];
 
-        NSMenuItem *sav = [[NSMenuItem alloc] initWithTitle:@"Save Current Session…" action:@selector(onMenuItem:) keyEquivalent:@"s"];
+        NSMenuItem *sav = [[NSMenuItem alloc] initWithTitle:(zh ? @"保存当前桌面会话…" : @"Save Current Session…") action:@selector(onMenuItem:) keyEquivalent:@"s"];
         sav.keyEquivalentModifierMask = NSEventModifierFlagControl | NSEventModifierFlagOption | NSEventModifierFlagCommand;
         sav.target = g_app_delegate;
         sav.tag = 3;
@@ -2405,28 +2987,43 @@ void ss_update_menu_state(
         }
 
         if (nameList.count > 0) {
+            NSMenuItem *delParent = [[NSMenuItem alloc] initWithTitle:(zh ? @"删除会话" : @"Delete Session") action:nil keyEquivalent:@""];
+            NSMenu *delSub = [[NSMenu alloc] initWithTitle:delParent.title];
+            for (NSUInteger i = 0; i < nameList.count; i++) {
+                NSMenuItem *dit = [[NSMenuItem alloc] initWithTitle:nameList[i] action:@selector(onMenuItem:) keyEquivalent:@""];
+                dit.target = g_app_delegate;
+                dit.tag = (NSInteger)(2000 + i);
+                [delSub addItem:dit];
+            }
+            delParent.submenu = delSub;
+            [menu addItem:delParent];
             [menu addItem:[NSMenuItem separatorItem]];
         }
 
-        NSMenuItem *settings = [[NSMenuItem alloc] initWithTitle:@"Settings & Shortcuts…" action:@selector(onMenuItem:) keyEquivalent:@","];
+        NSMenuItem *settings = [[NSMenuItem alloc] initWithTitle:(zh ? @"设置与快捷键…" : @"Settings & Shortcuts…") action:@selector(onMenuItem:) keyEquivalent:@","];
         settings.target = g_app_delegate;
         settings.tag = 4;
         [menu addItem:settings];
 
-        NSMenuItem *login = [[NSMenuItem alloc] initWithTitle:@"Launch at Login" action:@selector(onMenuItem:) keyEquivalent:@""];
+        NSMenuItem *login = [[NSMenuItem alloc] initWithTitle:(zh ? @"开机自动启动" : @"Launch at Login") action:@selector(onMenuItem:) keyEquivalent:@""];
         login.state = auto_launch ? NSControlStateValueOn : NSControlStateValueOff;
         login.target = g_app_delegate;
         login.tag = 5;
         [menu addItem:login];
 
-        NSMenuItem *hideIcon = [[NSMenuItem alloc] initWithTitle:@"Hide Menu Bar Icon" action:@selector(onMenuItem:) keyEquivalent:@""];
+        NSMenuItem *langItem = [[NSMenuItem alloc] initWithTitle:(zh ? @"切换为 English" : @"切换为 中文") action:@selector(onMenuItem:) keyEquivalent:@""];
+        langItem.target = g_app_delegate;
+        langItem.tag = 8;
+        [menu addItem:langItem];
+
+        NSMenuItem *hideIcon = [[NSMenuItem alloc] initWithTitle:(zh ? @"隐藏菜单栏图标" : @"Hide Menu Bar Icon") action:@selector(onMenuItem:) keyEquivalent:@""];
         hideIcon.target = g_app_delegate;
         hideIcon.tag = 6;
         [menu addItem:hideIcon];
 
         [menu addItem:[NSMenuItem separatorItem]];
 
-        NSMenuItem *quit = [[NSMenuItem alloc] initWithTitle:@"Quit Spacemux" action:@selector(onMenuItem:) keyEquivalent:@"q"];
+        NSMenuItem *quit = [[NSMenuItem alloc] initWithTitle:(zh ? @"退出 Spacemux" : @"Quit Spacemux") action:@selector(onMenuItem:) keyEquivalent:@"q"];
         quit.target = g_app_delegate;
         quit.tag = 7;
         [menu addItem:quit];
@@ -2448,20 +3045,26 @@ void ss_run_app(
     LeftOptCallback on_left_opt,
     PaletteQueryCallback on_palette_query,
     PaletteSelectCallback on_palette_select,
+    PaletteDeleteCallback on_palette_delete,
     UrlActionCallback on_url,
     MenuActionCallback on_menu,
     SettingsSaveCallback on_settings_save,
-    SettingsRecordingCallback on_settings_recording
+    SettingsRecordingCallback on_settings_recording,
+    SessionActionCallback on_session_action,
+    LanguageChangeCallback on_language_change
 ) {
     @autoreleasepool {
         g_on_hotkey = on_hotkey;
         g_on_left_opt = on_left_opt;
         g_on_palette_query = on_palette_query;
         g_on_palette_select = on_palette_select;
+        g_on_palette_delete = on_palette_delete;
         g_on_url = on_url;
         g_on_menu = on_menu;
         g_on_settings_save = on_settings_save;
         g_on_settings_recording = on_settings_recording;
+        g_on_session_action = on_session_action;
+        g_on_language_change = on_language_change;
 
         NSApplication *app = [NSApplication sharedApplication];
         // LSUIElement / Accessory policy: 0 Dock icons, 0 Cmd+Tab clutter!
