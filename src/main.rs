@@ -4,18 +4,22 @@ mod engine;
 mod ffi;
 mod fuzzy;
 mod keycodes;
+mod reminder;
 mod snap;
 mod store;
 
 use autolaunch::sync_auto_launch;
-use config::{default_config_dir, Config};
+use config::{default_config_dir, default_config_template, Config, OtherAppsAction, QuickLaunchItem};
 use engine::{
     append_log, capture_snapshot, interactive_save_prompt, perform_snap, read_live_displays,
     read_live_windows, restore_snapshot, show_toast,
 };
 use ffi::*;
 use fuzzy::{build_palette_rows, PaletteAction, PaletteRow};
-use keycodes::{mac_keycode, parse_carbon_mods, parse_combo};
+use keycodes::{
+    combo_to_string, mac_keycode, parse_carbon_mods, parse_combo, pretty_combo, string_to_combo,
+};
+use reminder::parse_reminder_input;
 use snap::{SnapAction, SnapState};
 use std::ffi::{CStr, CString};
 use std::os::raw::{c_char, c_int, c_uint};
@@ -28,6 +32,7 @@ use store::{summarize_snapshot, LayoutStore, LayoutStoreData};
 const HK_SAVE: u32 = 1;
 const HK_PALETTE: u32 = 2;
 const HK_RELOAD: u32 = 3;
+const HK_REMINDER: u32 = 4;
 const HK_SLOT_BASE: u32 = 10; // 11..19 -> slots 1..9
 const HK_SNAP_LEFT: u32 = 30;
 const HK_SNAP_RIGHT: u32 = 31;
@@ -36,6 +41,7 @@ const HK_SNAP_BOTTOM: u32 = 33;
 const HK_SNAP_MAX: u32 = 34;
 const HK_SNAP_THIRD: u32 = 35;
 const HK_SNAP_TWO_THIRDS: u32 = 36;
+const HK_QUICK_LAUNCH_BASE: u32 = 100; // 100..115 -> quick_launch[0..16]
 
 struct AppRuntime {
     config_dir: PathBuf,
@@ -60,16 +66,21 @@ where
 
 fn register_all_hotkeys(rt: &AppRuntime) {
     unsafe { ss_clear_hotkeys() };
+
+    if let Some((kc, mods)) = parse_combo(&rt.cfg.hotkeys.effective_save()) {
+        unsafe { ss_register_hotkey(HK_SAVE, kc, mods) };
+    }
+    if let Some((kc, mods)) = parse_combo(&rt.cfg.hotkeys.effective_palette()) {
+        unsafe { ss_register_hotkey(HK_PALETTE, kc, mods) };
+    }
+    if let Some((kc, mods)) = parse_combo(&rt.cfg.hotkeys.effective_reload()) {
+        unsafe { ss_register_hotkey(HK_RELOAD, kc, mods) };
+    }
+    if let Some((kc, mods)) = parse_combo(&rt.cfg.hotkeys.effective_reminder()) {
+        unsafe { ss_register_hotkey(HK_REMINDER, kc, mods) };
+    }
+
     let lmods = parse_carbon_mods(&rt.cfg.hotkeys.layout_mods);
-    if let Some(kc) = mac_keycode(&rt.cfg.hotkeys.save_key) {
-        unsafe { ss_register_hotkey(HK_SAVE, kc, lmods) };
-    }
-    if let Some(kc) = mac_keycode(&rt.cfg.hotkeys.palette_key) {
-        unsafe { ss_register_hotkey(HK_PALETTE, kc, lmods) };
-    }
-    if let Some(kc) = mac_keycode(&rt.cfg.hotkeys.reload_key) {
-        unsafe { ss_register_hotkey(HK_RELOAD, kc, lmods) };
-    }
     for slot in 1..=rt.cfg.hotkeys.max_slots.min(9) {
         if let Some(kc) = mac_keycode(&slot.to_string()) {
             unsafe { ss_register_hotkey(HK_SLOT_BASE + slot as u32, kc, lmods) };
@@ -90,6 +101,15 @@ fn register_all_hotkeys(rt: &AppRuntime) {
             if let Some((kc, mods)) = parse_combo(spec) {
                 unsafe { ss_register_hotkey(id, kc, mods) };
             }
+        }
+    }
+
+    for (idx, ql) in rt.cfg.quick_launch.iter().take(16).enumerate() {
+        if !ql.enabled {
+            continue;
+        }
+        if let Some((kc, mods)) = parse_combo(&ql.keys) {
+            unsafe { ss_register_hotkey(HK_QUICK_LAUNCH_BASE + idx as u32, kc, mods) };
         }
     }
 
@@ -117,7 +137,62 @@ fn refresh_menu_bar(rt: &AppRuntime) {
         .map(|l| l.slot.map(|s| s as c_int).unwrap_or(0))
         .collect();
     unsafe {
-        ss_update_menu_layouts(ptrs.as_ptr(), slots.as_ptr(), list.len() as c_int);
+        ss_update_menu_state(
+            if rt.cfg.auto_launch { 1 } else { 0 },
+            ptrs.as_ptr(),
+            slots.as_ptr(),
+            list.len() as c_int,
+        );
+    }
+}
+
+fn build_c_settings_model(rt: &AppRuntime) -> CSettingsModel {
+    let mut m = CSettingsModel::default();
+    m.auto_launch = if rt.cfg.auto_launch { 1 } else { 0 };
+    m.show_menu_icon = if rt.menu_visible { 1 } else { 0 };
+    m.other_apps_mode = match rt.cfg.other_apps_action {
+        OtherAppsAction::Quit => 0,
+        OtherAppsAction::Hide => 1,
+        OtherAppsAction::None => 2,
+    };
+    m.close_finder_on_restore = if rt.cfg.close_finder_on_restore { 1 } else { 0 };
+    m.lock_space_order = if rt.cfg.lock_space_order { 1 } else { 0 };
+    m.enable_left_opt_space_switch = if rt.cfg.enable_left_opt_space_switch { 1 } else { 0 };
+    m.left_opt_space_count = rt.cfg.left_opt_space_count.clamp(1, 9) as c_int;
+    m.enable_window_snap = if rt.cfg.enable_window_snap { 1 } else { 0 };
+
+    write_str_to_c_buf(&mut m.layout_mods, &combo_to_string(&rt.cfg.hotkeys.layout_mods));
+    write_str_to_c_buf(&mut m.palette_combo, &combo_to_string(&rt.cfg.hotkeys.effective_palette()));
+    write_str_to_c_buf(&mut m.save_combo, &combo_to_string(&rt.cfg.hotkeys.effective_save()));
+    write_str_to_c_buf(&mut m.reload_combo, &combo_to_string(&rt.cfg.hotkeys.effective_reload()));
+    write_str_to_c_buf(&mut m.reminder_combo, &combo_to_string(&rt.cfg.hotkeys.effective_reminder()));
+
+    write_str_to_c_buf(&mut m.snap_left, &combo_to_string(&rt.cfg.snap_keys.left_half));
+    write_str_to_c_buf(&mut m.snap_right, &combo_to_string(&rt.cfg.snap_keys.right_half));
+    write_str_to_c_buf(&mut m.snap_top, &combo_to_string(&rt.cfg.snap_keys.top_half));
+    write_str_to_c_buf(&mut m.snap_bottom, &combo_to_string(&rt.cfg.snap_keys.bottom_half));
+    write_str_to_c_buf(&mut m.snap_max, &combo_to_string(&rt.cfg.snap_keys.maximize));
+    write_str_to_c_buf(&mut m.snap_third, &combo_to_string(&rt.cfg.snap_keys.toggle_third));
+    write_str_to_c_buf(&mut m.snap_two_thirds, &combo_to_string(&rt.cfg.snap_keys.toggle_two_thirds));
+
+    write_str_to_c_buf(&mut m.config_dir, &rt.config_dir.to_string_lossy());
+
+    let mut qcount = 0usize;
+    for ql in rt.cfg.quick_launch.iter().take(16) {
+        let dst = &mut m.quick_launch[qcount];
+        write_str_to_c_buf(&mut dst.name, &ql.name);
+        write_str_to_c_buf(&mut dst.target, &ql.target);
+        write_str_to_c_buf(&mut dst.combo, &combo_to_string(&ql.keys));
+        dst.enabled = if ql.enabled { 1 } else { 0 };
+        qcount += 1;
+    }
+    m.quick_launch_count = qcount as c_int;
+    m
+}
+
+fn do_open_settings() {
+    if let Some(model) = with_runtime(|rt| build_c_settings_model(rt)) {
+        unsafe { ss_open_settings(&model) };
     }
 }
 
@@ -153,6 +228,56 @@ fn push_palette_rows_to_ui(rows: &[PaletteRow]) {
     }
 }
 
+fn open_palette_prefilled(initial: &str) {
+    with_runtime(|rt| {
+        let layouts = rt.store.sorted_list();
+        rt.palette_rows = build_palette_rows(&layouts, initial, rt.menu_visible);
+        push_palette_rows_to_ui(&rt.palette_rows);
+    });
+    if initial.is_empty() {
+        unsafe { ss_open_palette() };
+    } else if let Ok(c) = CString::new(initial) {
+        unsafe { ss_open_palette_with_query(c.as_ptr()) };
+    }
+}
+
+fn do_add_reminder_raw(raw_body: &str) -> Result<String, String> {
+    let parsed = parse_reminder_input(raw_body);
+    if parsed.title.trim().is_empty() {
+        return Err("Reminder title cannot be empty".into());
+    }
+    let c_title = CString::new(parsed.title.as_str()).map_err(|e| e.to_string())?;
+    let c_list = CString::new(parsed.list_name.as_deref().unwrap_or("")).unwrap_or_default();
+    let due = parsed.due_epoch_secs.unwrap_or(0);
+    let mut err_buf = vec![0i8; 256];
+    let ok = unsafe {
+        ss_add_reminder(
+            c_title.as_ptr(),
+            c_list.as_ptr(),
+            due,
+            err_buf.as_mut_ptr(),
+            err_buf.len() as c_int,
+        )
+    };
+    if ok != 0 {
+        let mut msg = format!("\u{2713} Reminder added: \"{}\"", parsed.title);
+        if let Some(d) = parsed.human_due {
+            msg.push_str(&format!(" ({})", d));
+        }
+        if let Some(l) = parsed.list_name {
+            msg.push_str(&format!(" [#{}]", l));
+        }
+        Ok(msg)
+    } else {
+        let err_str = c_buf_to_string(&err_buf);
+        Err(if err_str.is_empty() {
+            "Failed to save reminder via EventKit".into()
+        } else {
+            err_str
+        })
+    }
+}
+
 fn do_save_by_name(name: &str) {
     let res = with_runtime(|rt| {
         let snap = capture_snapshot(&rt.cfg)?;
@@ -178,7 +303,7 @@ fn do_save_by_name(name: &str) {
 fn do_save_interactive() {
     let snap_res = with_runtime(|rt| capture_snapshot(&rt.cfg));
     let Some(Ok(snap)) = snap_res else {
-        show_toast("Failed to capture current workspace", 2.5);
+        show_toast("Failed to capture current session", 2.5);
         return;
     };
     if let Some(name) = interactive_save_prompt(&snap) {
@@ -200,7 +325,7 @@ fn do_save_interactive() {
 
 fn do_restore_layout(layout: store::LayoutSnapshot) {
     if RESTORE_BUSY.swap(true, Ordering::SeqCst) {
-        show_toast("Workspace switch already in progress…", 1.2);
+        show_toast("Session switch already in progress…", 1.2);
         return;
     }
     let Some((cfg, dir)) = with_runtime(|rt| (rt.cfg.clone(), rt.config_dir.clone())) else {
@@ -208,7 +333,7 @@ fn do_restore_layout(layout: store::LayoutSnapshot) {
         return;
     };
 
-    show_toast(&format!("Switching to \"{}\"…", layout.name), 1.0);
+    show_toast(&format!("Attaching session \"{}\"…", layout.name), 1.0);
     let res = restore_snapshot(&layout, &cfg, &dir);
     RESTORE_BUSY.store(false, Ordering::SeqCst);
 
@@ -230,21 +355,15 @@ fn do_reload() {
         register_all_hotkeys(rt);
         refresh_menu_bar(rt);
     });
-    show_toast("\u{2713} SpaceSnap configuration reloaded", 1.6);
+    show_toast("\u{2713} Spacemux configuration reloaded", 1.6);
 }
 
 extern "C" fn on_hotkey(hotkey_id: c_uint) {
     match hotkey_id {
         HK_SAVE => do_save_interactive(),
-        HK_PALETTE => {
-            with_runtime(|rt| {
-                let layouts = rt.store.sorted_list();
-                rt.palette_rows = build_palette_rows(&layouts, "", rt.menu_visible);
-                push_palette_rows_to_ui(&rt.palette_rows);
-            });
-            unsafe { ss_open_palette() };
-        }
+        HK_PALETTE => open_palette_prefilled(""),
         HK_RELOAD => do_reload(),
+        HK_REMINDER => open_palette_prefilled("r "),
         id if (HK_SLOT_BASE + 1..=HK_SLOT_BASE + 9).contains(&id) => {
             let slot = (id - HK_SLOT_BASE) as u8;
             let found = with_runtime(|rt| rt.store.find_by_slot(slot)).flatten();
@@ -252,7 +371,7 @@ extern "C" fn on_hotkey(hotkey_id: c_uint) {
                 do_restore_layout(layout);
             } else {
                 show_toast(
-                    &format!("Slot {} is empty — press \u{2303}\u{2325}\u{2318}W to save a workspace", slot),
+                    &format!("Slot {} is empty — press \u{2303}\u{2325}\u{2318}W to save a session", slot),
                     2.2,
                 );
             }
@@ -278,6 +397,15 @@ extern "C" fn on_hotkey(hotkey_id: c_uint) {
         HK_SNAP_TWO_THIRDS => {
             with_runtime(|rt| perform_snap(&mut rt.snap_state, SnapAction::ToggleTwoThirds));
         }
+        id if (HK_QUICK_LAUNCH_BASE..HK_QUICK_LAUNCH_BASE + 16).contains(&id) => {
+            let idx = (id - HK_QUICK_LAUNCH_BASE) as usize;
+            let target = with_runtime(|rt| rt.cfg.quick_launch.get(idx).map(|q| q.target.clone())).flatten();
+            if let Some(t) = target {
+                if let Ok(c) = CString::new(t.as_str()) {
+                    unsafe { ss_trigger_quick_launch(c.as_ptr()) };
+                }
+            }
+        }
         _ => {}
     }
 }
@@ -286,8 +414,6 @@ extern "C" fn on_left_opt(space_idx: c_int) {
     if space_idx < 1 || space_idx > 9 {
         return;
     }
-    // First try user's configured Mission Control shortcut (works for Ctrl+N OR Cmd+N!);
-    // if disabled/unconfigured, fall back directly to SkyLight Space switch!
     let ok = unsafe { ss_trigger_native_space_shortcut(space_idx) };
     if ok == 0 {
         let displays = read_live_displays();
@@ -336,7 +462,7 @@ extern "C" fn on_palette_select(row_idx: c_int, cmd_held: c_int, alt_held: c_int
                     Ok::<_, String>(out)
                 });
                 if let Some(Ok(Some((k, _)))) = res {
-                    show_toast(&format!("Deleted workspace \"{}\"", k), 2.0);
+                    show_toast(&format!("Deleted session \"{}\"", k), 2.0);
                 }
             } else if let Some(layout) = with_runtime(|rt| rt.store.find_by_name(&name)).flatten() {
                 do_restore_layout(layout);
@@ -351,19 +477,30 @@ extern "C" fn on_palette_select(row_idx: c_int, cmd_held: c_int, alt_held: c_int
                 Ok::<_, String>(out)
             });
             if let Some(Ok(Some((k, _)))) = res {
-                show_toast(&format!("Deleted workspace \"{}\"", k), 2.0);
+                show_toast(&format!("Deleted session \"{}\"", k), 2.0);
             }
         }
+        PaletteAction::AddReminder(raw_body) => match do_add_reminder_raw(&raw_body) {
+            Ok(msg) => show_toast(&msg, 2.4),
+            Err(e) => show_toast(&format!("Reminder error: {}", e), 3.2),
+        },
+        PaletteAction::OpenSettings => do_open_settings(),
         PaletteAction::ToggleMenuIcon => {
             let vis = with_runtime(|rt| {
                 rt.menu_visible = !rt.menu_visible;
+                rt.cfg.show_menu_icon = rt.menu_visible;
+                let _ = rt.cfg.save_to_dir(&rt.config_dir);
                 refresh_menu_bar(rt);
                 rt.menu_visible
             })
             .unwrap_or(false);
             show_toast(
-                if vis { "Menu bar icon enabled" } else { "Stealth mode: menu bar icon hidden" },
-                1.8,
+                if vis {
+                    "Menu bar icon enabled"
+                } else {
+                    "Menu bar icon hidden — reopen Spacemux.app anytime to open Settings"
+                },
+                2.5,
             );
         }
         PaletteAction::OpenConfig => {
@@ -384,8 +521,7 @@ extern "C" fn on_url(url_ptr: *const c_char) {
         return;
     }
     let raw = unsafe { CStr::from_ptr(url_ptr) }.to_string_lossy();
-    // Format: spacesnap://palette | spacesnap://reload | spacesnap://restore?name=Base | spacesnap://save?name=Base
-    let without_scheme = raw.strip_prefix("spacesnap://").unwrap_or(&raw);
+    let without_scheme = raw.strip_prefix("spacemux://").unwrap_or(&raw);
     let (host, query) = without_scheme
         .split_once('?')
         .unwrap_or((without_scheme, ""));
@@ -399,16 +535,27 @@ extern "C" fn on_url(url_ptr: *const c_char) {
     }
 
     match action {
-        "palette" => on_hotkey(HK_PALETTE),
+        "palette" => open_palette_prefilled(""),
+        "settings" => do_open_settings(),
         "reload" => do_reload(),
-        "save" => {
+        "remind" => {
+            if let Some(q) = params.get("q").filter(|s| !s.trim().is_empty()) {
+                match do_add_reminder_raw(q) {
+                    Ok(msg) => show_toast(&msg, 2.4),
+                    Err(e) => show_toast(&format!("Reminder error: {}", e), 3.2),
+                }
+            } else {
+                open_palette_prefilled("r ");
+            }
+        }
+        "save" | "new" => {
             if let Some(name) = params.get("name").filter(|s| !s.is_empty()) {
                 do_save_by_name(name);
             } else {
                 do_save_interactive();
             }
         }
-        "restore" => {
+        "restore" | "attach" => {
             if let Some(name) = params.get("name").filter(|s| !s.is_empty()) {
                 if let Some(l) = with_runtime(|rt| rt.store.find_by_name(name)).flatten() {
                     do_restore_layout(l);
@@ -425,19 +572,42 @@ extern "C" fn on_url(url_ptr: *const c_char) {
 
 extern "C" fn on_menu(action_id: c_int, idx: c_int) {
     match action_id {
-        1 => on_hotkey(HK_PALETTE),
-        2 => do_save_interactive(),
-        3 => {
-            if let Some(p) = with_runtime(|rt| rt.config_dir.join("config.toml")) {
-                if let Ok(c) = CString::new(p.to_string_lossy().as_bytes()) {
-                    unsafe { ss_open_file_in_editor(c.as_ptr()) };
-                }
-            }
+        1 => open_palette_prefilled(""),
+        2 => open_palette_prefilled("r "),
+        3 => do_save_interactive(),
+        4 => do_open_settings(),
+        5 => {
+            let enabled = with_runtime(|rt| {
+                rt.cfg.auto_launch = !rt.cfg.auto_launch;
+                let _ = rt.cfg.save_to_dir(&rt.config_dir);
+                sync_auto_launch(rt.cfg.auto_launch);
+                refresh_menu_bar(rt);
+                rt.cfg.auto_launch
+            })
+            .unwrap_or(false);
+            show_toast(
+                if enabled {
+                    "\u{2713} Launch at Login enabled"
+                } else {
+                    "Launch at Login disabled"
+                },
+                1.8,
+            );
         }
-        4 => do_reload(),
-        5 => unsafe { ss_quit_app() },
+        6 => {
+            with_runtime(|rt| {
+                rt.menu_visible = false;
+                rt.cfg.show_menu_icon = false;
+                let _ = rt.cfg.save_to_dir(&rt.config_dir);
+                refresh_menu_bar(rt);
+            });
+            show_toast(
+                "Menu bar icon hidden — reopen Spacemux.app anytime to open Settings",
+                2.8,
+            );
+        }
+        7 => unsafe { ss_quit_app() },
         100 => {
-            // Switch layout by sorted index
             let picked = with_runtime(|rt| rt.store.sorted_list().get(idx as usize).cloned()).flatten();
             if let Some(l) = picked {
                 do_restore_layout(l);
@@ -445,6 +615,98 @@ extern "C" fn on_menu(action_id: c_int, idx: c_int) {
         }
         _ => {}
     }
+}
+
+extern "C" fn on_settings_recording(is_recording: c_int) {
+    if is_recording != 0 {
+        unsafe { ss_clear_hotkeys() };
+    } else {
+        with_runtime(|rt| register_all_hotkeys(rt));
+    }
+}
+
+extern "C" fn on_settings_save(model_ptr: *const CSettingsModel) {
+    if model_ptr.is_null() {
+        return;
+    }
+    let m = unsafe { *model_ptr };
+    with_runtime(|rt| {
+        rt.cfg.auto_launch = m.auto_launch != 0;
+        rt.cfg.show_menu_icon = m.show_menu_icon != 0;
+        rt.menu_visible = rt.cfg.show_menu_icon;
+        rt.cfg.other_apps_action = match m.other_apps_mode {
+            1 => OtherAppsAction::Hide,
+            2 => OtherAppsAction::None,
+            _ => OtherAppsAction::Quit,
+        };
+        rt.cfg.close_finder_on_restore = m.close_finder_on_restore != 0;
+        rt.cfg.lock_space_order = m.lock_space_order != 0;
+        rt.cfg.enable_left_opt_space_switch = m.enable_left_opt_space_switch != 0;
+        rt.cfg.left_opt_space_count = m.left_opt_space_count.clamp(1, 9) as u8;
+        rt.cfg.enable_window_snap = m.enable_window_snap != 0;
+
+        let lm = string_to_combo(&c_buf_to_string(&m.layout_mods));
+        if !lm.is_empty() {
+            rt.cfg.hotkeys.layout_mods = lm;
+        }
+        let pal = string_to_combo(&c_buf_to_string(&m.palette_combo));
+        if !pal.is_empty() {
+            rt.cfg.hotkeys.palette = pal;
+        }
+        let sav = string_to_combo(&c_buf_to_string(&m.save_combo));
+        if !sav.is_empty() {
+            rt.cfg.hotkeys.save = sav;
+        }
+        let rel = string_to_combo(&c_buf_to_string(&m.reload_combo));
+        if !rel.is_empty() {
+            rt.cfg.hotkeys.reload = rel;
+        }
+        let rem = string_to_combo(&c_buf_to_string(&m.reminder_combo));
+        if !rem.is_empty() {
+            rt.cfg.hotkeys.reminder = rem;
+        }
+
+        let sl = string_to_combo(&c_buf_to_string(&m.snap_left));
+        if !sl.is_empty() { rt.cfg.snap_keys.left_half = sl; }
+        let sr = string_to_combo(&c_buf_to_string(&m.snap_right));
+        if !sr.is_empty() { rt.cfg.snap_keys.right_half = sr; }
+        let st = string_to_combo(&c_buf_to_string(&m.snap_top));
+        if !st.is_empty() { rt.cfg.snap_keys.top_half = st; }
+        let sb = string_to_combo(&c_buf_to_string(&m.snap_bottom));
+        if !sb.is_empty() { rt.cfg.snap_keys.bottom_half = sb; }
+        let sm = string_to_combo(&c_buf_to_string(&m.snap_max));
+        if !sm.is_empty() { rt.cfg.snap_keys.maximize = sm; }
+        let s3 = string_to_combo(&c_buf_to_string(&m.snap_third));
+        if !s3.is_empty() { rt.cfg.snap_keys.toggle_third = s3; }
+        let s23 = string_to_combo(&c_buf_to_string(&m.snap_two_thirds));
+        if !s23.is_empty() { rt.cfg.snap_keys.toggle_two_thirds = s23; }
+
+        let qc = m.quick_launch_count.clamp(0, 16) as usize;
+        let mut ql_list = Vec::with_capacity(qc);
+        for i in 0..qc {
+            let e = &m.quick_launch[i];
+            let target = c_buf_to_string(&e.target).trim().to_string();
+            if target.is_empty() {
+                continue;
+            }
+            ql_list.push(QuickLaunchItem {
+                name: c_buf_to_string(&e.name).trim().to_string(),
+                target,
+                keys: string_to_combo(&c_buf_to_string(&e.combo)),
+                enabled: e.enabled != 0,
+            });
+        }
+        rt.cfg.quick_launch = ql_list;
+
+        let _ = rt.cfg.save_to_dir(&rt.config_dir);
+        if rt.cfg.lock_space_order {
+            unsafe { ss_lock_mru_spaces_if_needed() };
+        }
+        sync_auto_launch(rt.cfg.auto_launch);
+        register_all_hotkeys(rt);
+        refresh_menu_bar(rt);
+    });
+    show_toast("\u{2713} Spacemux settings saved & applied", 1.8);
 }
 
 fn url_decode(s: &str) -> String {
@@ -473,23 +735,94 @@ fn url_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+fn parse_flag_target<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
+    if args.len() >= 3 && args[1] == flag {
+        Some(args[2].as_str())
+    } else if args.len() >= 2 && !args[1].starts_with('-') {
+        Some(args[1].as_str())
+    } else {
+        None
+    }
+}
+
+fn print_ai_guide(dir: &PathBuf, store: &LayoutStore) {
+    println!("# Spacemux AI Customization Guide (`spacemux ai`)");
+    println!();
+    println!("Spacemux is \"tmux for macOS Desktops\". All settings live in one plain TOML file and hot-reload in 0ms.");
+    println!();
+    println!("## 1. File Paths on This Machine");
+    println!("- Config TOML : `{}`", dir.join("config.toml").display());
+    println!("- Sessions JSON: `{}`", store.store_path().display());
+    println!("- Apply edits  : `spacemux reload` (or `open -g spacemux://reload`)");
+    println!();
+    println!("## 2. CLI Commands (tmux-compatible)");
+    println!("- `spacemux ls` / `spacemux list`                  : List saved desktop sessions");
+    println!("- `spacemux new -s <name>` / `spacemux save <name>`: Save or overwrite current desktop session (including Z-order)");
+    println!("- `spacemux attach -t <name|slot>` / `restore`     : Attach/restore a desktop session");
+    println!("- `spacemux kill-session -t <name>` / `delete`     : Delete a saved session");
+    println!("- `spacemux remind \"明天下午3点开会 #工作\"`        : Add directly to Apple Reminders via EventKit (<2ms)");
+    println!("- `spacemux settings` / `spacemux palette`         : Open Settings window or Session Palette");
+    println!("- `spacemux reload`                                : Hot-reload `~/.config/spacemux/config.toml`");
+    println!("- `spacemux doctor`                                : Check Accessibility, SkyLight, EventKit & Spaces");
+    println!();
+    println!("## 3. Valid Key Names for Hotkeys & Quick Launch");
+    println!("- Modifiers: `cmd`, `alt` (or `opt`), `ctrl`, `shift`");
+    println!("- Keys     : `a`..`z`, `0`..`9`, `left`, `right`, `up`, `down`, `return`, `space`, `tab`, `delete`, `-`, `=`, `[`, `]`, `\\`, `;`, `'`, `,`, `.`, `/`, `` ` ``, `f1`..`f12`");
+    println!("- Format   : Array of modifiers followed by key, e.g. `[\"alt\", \"cmd\", \"w\"]` or `[\"cmd\", \"l\"]`");
+    println!();
+    println!("## 4. Currently Running Regular Apps (Live Bundle IDs & Paths)");
+    let mut running: Vec<CRunningAppInfo> = unsafe { vec![std::mem::zeroed(); 160] };
+    let count = unsafe { ss_list_running_apps(running.as_mut_ptr(), running.len() as c_int) };
+    let mut seen = std::collections::HashSet::new();
+    for app in running.iter().take(count.max(0) as usize) {
+        if app.is_regular == 0 {
+            continue;
+        }
+        let bid = c_buf_to_string(&app.bundle_id);
+        if bid.is_empty() || !seen.insert(bid.clone()) {
+            continue;
+        }
+        let name = c_buf_to_string(&app.app_name);
+        let path = c_buf_to_string(&app.app_path);
+        println!("- `{}` | {} | `{}`", bid, name, path);
+    }
+    println!();
+    println!("## 5. Saved Sessions");
+    let list = store.sorted_list();
+    if list.is_empty() {
+        println!("- (none yet)");
+    } else {
+        for s in list {
+            let slot = s.slot.map(|n| format!("slot {}", n)).unwrap_or_else(|| "no slot".into());
+            println!("- `{}` ({}, {} windows): {}", s.name, slot, s.windows.len(), summarize_snapshot(&s, true));
+        }
+    }
+    println!();
+    println!("## 6. Annotated `config.toml` Reference Schema");
+    println!("```toml");
+    println!("{}", default_config_template().trim());
+    println!("```");
+}
+
 fn print_help() {
     println!(
         "\
-SpaceSnap v{} — Ultra-fast native macOS multi-Space workspace snapshot engine
+Spacemux v{} — tmux for macOS Desktops (multi-Space sessions, Z-order, snapping, quick launch & reminders)
 
 USAGE:
-  spacesnap                     Start SpaceSnap invisible background agent
-  spacesnap list                List all saved workspace snapshots
-  spacesnap capture-preview     Preview live windows across all macOS Spaces (read-only)
-  spacesnap save <name>         Save or overwrite current multi-Space snapshot
-  spacesnap restore <name|slot> Restore a workspace by name or slot (1..9)
-  spacesnap delete <name>       Delete a saved workspace snapshot
-  spacesnap import <json-file>  Import snapshots from an existing JSON file
-  spacesnap palette             Open the frosted glass workspace search palette
-  spacesnap reload              Reload ~/.config/spacesnap/config.toml
-  spacesnap doctor              Verify Accessibility, SkyLight engine, and Spaces status
-  spacesnap --version           Print version",
+  spacemux                             Start Spacemux background app (with Menu Bar icon)
+  spacemux ls | list                   List all saved desktop sessions
+  spacemux new [-s] <name> | save      Save or overwrite current desktop session (with Z-order)
+  spacemux attach [-t] <name|slot>     Attach/restore a session by name or slot (1..9)
+  spacemux kill-session [-t] <name>    Delete a saved session
+  spacemux capture-preview             Preview live windows & Z-order across all Spaces
+  spacemux remind <text...>            Add reminder to Apple Reminders via EventKit (<2ms)
+  spacemux ai                          Print AI-friendly schema, live App Bundle IDs & CLI guide
+  spacemux settings                    Open graphical Settings & Shortcut Recorder window
+  spacemux palette                     Open frosted-glass session & reminder palette
+  spacemux reload                      Hot-reload ~/.config/spacemux/config.toml
+  spacemux doctor                      Verify Accessibility, SkyLight, EventKit & Spaces
+  spacemux --version                   Print version",
         env!("CARGO_PKG_VERSION")
     );
 }
@@ -501,50 +834,61 @@ fn run_cli(args: &[String]) -> i32 {
 
     match args[0].as_str() {
         "-V" | "--version" | "version" => {
-            println!("spacesnap {}", env!("CARGO_PKG_VERSION"));
+            println!("spacemux {}", env!("CARGO_PKG_VERSION"));
             0
         }
         "-h" | "--help" | "help" => {
             print_help();
             0
         }
+        "ai" | "ai-guide" => {
+            print_ai_guide(&dir, &store);
+            0
+        }
         "doctor" => {
             let ax = unsafe { ss_has_accessibility_permission(0) } != 0;
             let bridged = unsafe { ss_bridged_move_available() } != 0;
+            let rem_st = unsafe { ss_reminders_auth_status() };
+            let rem_str = match rem_st {
+                3 | 4 => "GRANTED (EventKit direct write ready)",
+                0 => "NOT YET REQUESTED (will prompt once on first reminder)",
+                _ => "DENIED (Enable in System Settings -> Privacy & Security -> Reminders)",
+            };
             let displays = read_live_displays();
             let wins = read_live_windows();
-            println!("=== SpaceSnap v{} System Check ===", env!("CARGO_PKG_VERSION"));
+            println!("=== Spacemux v{} System Check ===", env!("CARGO_PKG_VERSION"));
             println!("Config directory        : {}", dir.display());
             println!("Accessibility granted   : {}", if ax { "YES" } else { "NO (Enable in System Settings -> Privacy & Security -> Accessibility)" });
             println!("SkyLight cross-Space op : {}", if bridged { "READY (in-process C/ObjC bridge)" } else { "FALLBACK" });
+            println!("Apple Reminders EventKit: {}", rem_str);
             println!("Active displays         : {}", displays.len());
             for d in &displays {
                 println!(
                     "  Display {} ({:.0}x{:.0}) : {} Spaces (current={})",
-                    d.index,
-                    d.frame.w,
-                    d.frame.h,
-                    d.space_ids.len(),
-                    d.current_space_id
+                    d.index, d.frame.w, d.frame.h, d.space_ids.len(), d.current_space_id
                 );
             }
             println!("Visible/off-Space wins  : {}", wins.len());
-            println!("Saved workspaces        : {}", store.sorted_list().len());
+            println!("Saved sessions          : {}", store.sorted_list().len());
+            println!("Quick Launch bindings   : {}", cfg.quick_launch.iter().filter(|q| q.enabled).count());
+            for ql in cfg.quick_launch.iter().filter(|q| q.enabled) {
+                println!("  {} -> {} ({})", pretty_combo(&ql.keys), ql.name, ql.target);
+            }
             0
         }
-        "list" => {
+        "ls" | "list" | "list-sessions" => {
             let list = store.sorted_list();
             if list.is_empty() {
-                println!("No workspaces saved yet. Run `spacesnap save Base` or press Ctrl+Opt+Cmd+W.");
+                println!("No sessions saved yet. Run `spacemux new Base` or press Ctrl+Opt+Cmd+W.");
                 return 0;
             }
             for item in list {
                 let slot = item
                     .slot
-                    .map(|s| format!("[Ctrl+Opt+Cmd+{}]", s))
+                    .map(|s| format!("[{}{}]", pretty_combo(&cfg.hotkeys.layout_mods), s))
                     .unwrap_or_else(|| "[unassigned]".into());
                 println!(
-                    "{:<16} {:<18} ({} windows)  {}",
+                    "{:<16} {:<12} ({} windows)  {}",
                     item.name,
                     slot,
                     item.windows.len(),
@@ -556,11 +900,20 @@ fn run_cli(args: &[String]) -> i32 {
         "capture-preview" => match capture_snapshot(&cfg) {
             Ok(snap) => {
                 println!(
-                    "Captured {} windows across {} display(s):",
+                    "Captured {} windows across {} display(s) (Z-order 0 = topmost per Space):",
                     snap.windows.len(),
                     snap.monitor_count
                 );
-                println!("{}", summarize_snapshot(&snap, false));
+                for w in &snap.windows {
+                    println!(
+                        "  Space {} [z={}]  {:<16} {:.0}x{:.0}",
+                        w.space_index,
+                        w.z_index,
+                        if !w.app_name.is_empty() { &w.app_name } else { &w.name },
+                        w.frame.w * snap.displays.get(w.display_index.saturating_sub(1)).map(|d| d.frame.w).unwrap_or(1.0),
+                        w.frame.h * snap.displays.get(w.display_index.saturating_sub(1)).map(|d| d.frame.h).unwrap_or(1.0),
+                    );
+                }
                 0
             }
             Err(e) => {
@@ -568,9 +921,9 @@ fn run_cli(args: &[String]) -> i32 {
                 1
             }
         },
-        "save" => {
-            let Some(name) = args.get(1) else {
-                eprintln!("Usage: spacesnap save <name>");
+        "save" | "new" | "new-session" => {
+            let Some(name) = parse_flag_target(args, "-s") else {
+                eprintln!("Usage: spacemux new [-s] <name>");
                 return 2;
             };
             match capture_snapshot(&cfg) {
@@ -599,9 +952,9 @@ fn run_cli(args: &[String]) -> i32 {
                 }
             }
         }
-        "restore" => {
-            let Some(target) = args.get(1) else {
-                eprintln!("Usage: spacesnap restore <name|slot>");
+        "restore" | "attach" | "a" | "switch" => {
+            let Some(target) = parse_flag_target(args, "-t") else {
+                eprintln!("Usage: spacemux attach [-t] <name|slot>");
                 return 2;
             };
             let found = target
@@ -610,12 +963,12 @@ fn run_cli(args: &[String]) -> i32 {
                 .and_then(|s| store.find_by_slot(s))
                 .or_else(|| store.find_by_name(target));
             let Some(layout) = found else {
-                eprintln!("Workspace \"{}\" not found", target);
+                eprintln!("Session \"{}\" not found", target);
                 return 1;
             };
             match restore_snapshot(&layout, &cfg, &dir) {
                 Ok(ms) => {
-                    println!("Restored \"{}\" in {} ms", layout.name, ms);
+                    println!("Attached \"{}\" in {} ms", layout.name, ms);
                     0
                 }
                 Err(e) => {
@@ -624,18 +977,18 @@ fn run_cli(args: &[String]) -> i32 {
                 }
             }
         }
-        "delete" => {
-            let Some(name) = args.get(1) else {
-                eprintln!("Usage: spacesnap delete <name>");
+        "delete" | "rm" | "kill-session" => {
+            let Some(name) = parse_flag_target(args, "-t") else {
+                eprintln!("Usage: spacemux kill-session [-t] <name>");
                 return 2;
             };
             match store.delete(name) {
                 Ok(Some((k, _))) => {
-                    println!("Deleted workspace \"{}\"", k);
+                    println!("Deleted session \"{}\"", k);
                     0
                 }
                 Ok(None) => {
-                    eprintln!("Workspace \"{}\" not found", name);
+                    eprintln!("Session \"{}\" not found", name);
                     1
                 }
                 Err(e) => {
@@ -644,9 +997,26 @@ fn run_cli(args: &[String]) -> i32 {
                 }
             }
         }
+        "remind" | "r" => {
+            let body = args[1..].join(" ");
+            if body.trim().is_empty() {
+                eprintln!("Usage: spacemux remind \"明天下午3点开会 #工作\"");
+                return 2;
+            }
+            match do_add_reminder_raw(&body) {
+                Ok(msg) => {
+                    println!("{}", msg);
+                    0
+                }
+                Err(e) => {
+                    eprintln!("Reminder error: {}", e);
+                    1
+                }
+            }
+        }
         "import" => {
             let Some(src) = args.get(1) else {
-                eprintln!("Usage: spacesnap import <path-to-layouts.json>");
+                eprintln!("Usage: spacemux import <path-to-layouts.json>");
                 return 2;
             };
             let Ok(raw) = std::fs::read_to_string(src) else {
@@ -662,15 +1032,19 @@ fn run_cli(args: &[String]) -> i32 {
                 eprintln!("Save error: {}", e);
                 return 1;
             }
-            println!("Imported {} workspace(s) into {}", count, store.store_path().display());
+            println!("Imported {} session(s) into {}", count, store.store_path().display());
             0
         }
         "palette" => {
-            let _ = Command::new("open").arg("-g").arg("spacesnap://palette").status();
+            let _ = Command::new("open").arg("-g").arg("spacemux://palette").status();
+            0
+        }
+        "settings" => {
+            let _ = Command::new("open").arg("-g").arg("spacemux://settings").status();
             0
         }
         "reload" => {
-            let _ = Command::new("open").arg("-g").arg("spacesnap://reload").status();
+            let _ = Command::new("open").arg("-g").arg("spacemux://reload").status();
             0
         }
         other => {
@@ -683,7 +1057,6 @@ fn run_cli(args: &[String]) -> i32 {
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    // macOS Finder passes `-psn_0_...` sometimes on older launches; ignore `-psn_*`
     let clean_args: Vec<String> = args
         .into_iter()
         .filter(|a| !a.starts_with("-psn_"))
@@ -698,15 +1071,14 @@ fn main() {
     let store = LayoutStore::new(config_dir.clone(), cfg.max_backups);
     let menu_visible = cfg.show_menu_icon;
 
-    // Prompt once on first launch if Accessibility isn't granted yet
-    let should_prompt = std::env::var("SPACESNAP_NO_PROMPT").is_err();
+    let should_prompt = std::env::var("SPACEMUX_NO_PROMPT").is_err();
     let _ = unsafe { ss_has_accessibility_permission(if should_prompt { 1 } else { 0 }) };
     if cfg.lock_space_order {
         unsafe { ss_lock_mru_spaces_if_needed() };
     }
     sync_auto_launch(cfg.auto_launch);
 
-    append_log(&config_dir, "SpaceSnap daemon starting");
+    append_log(&config_dir, "Spacemux daemon starting");
 
     let rt = AppRuntime {
         config_dir,
@@ -731,6 +1103,8 @@ fn main() {
             on_palette_select,
             on_url,
             on_menu,
+            on_settings_save,
+            on_settings_recording,
         );
     }
 }

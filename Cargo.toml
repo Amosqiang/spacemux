@@ -1,13 +1,13 @@
 [package]
-name = "spacesnap"
-version = "0.1.0"
+name = "spacemux"
+version = "0.2.0"
 edition = "2021"
 authors = ["Amosqiang"]
-description = "Ultra-fast, zero-footprint native macOS multi-Space workspace snapshot & window snapping engine written in Rust."
+description = "tmux for macOS Desktops — ultra-fast native multi-Space session snapshots, Z-order restore, window snapping, quick launch, and EventKit reminders."
 license = "MIT"
-repository = "https://github.com/Amosqiang/spacesnap"
-homepage = "https://github.com/Amosqiang/spacesnap"
-keywords = ["macos", "window-manager", "spaces", "workspace", "productivity"]
+repository = "https://github.com/Amosqiang/spacemux"
+homepage = "https://github.com/Amosqiang/spacemux"
+keywords = ["macos", "window-manager", "spaces", "tmux", "productivity"]
 categories = ["os::macos-apis", "command-line-utilities", "gui"]
 
 [dependencies]

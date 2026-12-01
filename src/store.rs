@@ -39,6 +39,9 @@ pub struct WindowEntry {
     pub display_index: usize,
     #[serde(default = "default_one")]
     pub space_index: usize,
+    /// Per-Space WindowServer Z-order (0 = topmost window on that Space, higher = further back)
+    #[serde(default)]
+    pub z_index: usize,
     #[serde(default)]
     pub fullscreen: bool,
     pub frame: Rect,
@@ -131,17 +134,23 @@ impl LayoutStore {
     pub fn load(&self) -> LayoutStoreData {
         let path = self.store_path();
         if !path.exists() {
-            // Seamless zero-destructive migration from legacy Hammerspoon desk_layouts.json
-            // ONLY when operating on the real default user config directory
-            if self.dir == crate::config::default_config_dir() && std::env::var("SPACESNAP_CONFIG_DIR").is_err() {
+            // Seamless non-destructive migration from SpaceSnap or legacy Hammerspoon layouts
+            if self.dir == crate::config::default_config_dir()
+                && std::env::var("SPACEMUX_CONFIG_DIR").is_err()
+            {
                 if let Ok(home) = std::env::var("HOME") {
-                    let legacy = PathBuf::from(home).join(".hammerspoon").join("desk_layouts.json");
-                    if legacy.exists() {
-                        if let Ok(raw) = fs::read_to_string(&legacy) {
-                            if let Ok(parsed) = serde_json::from_str::<LayoutStoreData>(&raw) {
-                                let _ = fs::create_dir_all(&self.dir);
-                                let _ = fs::write(&path, &raw);
-                                return parsed;
+                    let candidates = [
+                        PathBuf::from(&home).join(".config").join("spacesnap").join("layouts.json"),
+                        PathBuf::from(&home).join(".hammerspoon").join("desk_layouts.json"),
+                    ];
+                    for legacy in candidates {
+                        if legacy.exists() {
+                            if let Ok(raw) = fs::read_to_string(&legacy) {
+                                if let Ok(parsed) = serde_json::from_str::<LayoutStoreData>(&raw) {
+                                    let _ = fs::create_dir_all(&self.dir);
+                                    let _ = fs::write(&path, &raw);
+                                    return parsed;
+                                }
                             }
                         }
                     }
@@ -209,7 +218,7 @@ impl LayoutStore {
     ) -> Result<(Option<u8>, bool), String> {
         let clean = name.trim();
         if clean.is_empty() {
-            return Err("Layout name cannot be empty".into());
+            return Err("Session name cannot be empty".into());
         }
         let mut data = self.load();
         let existing_key = find_key_case_insensitive(&data, clean);
@@ -311,7 +320,7 @@ pub fn summarize_snapshot(snap: &LayoutSnapshot, one_line: bool) -> String {
     }
 
     if groups.is_empty() {
-        return "Empty workspace".into();
+        return "Empty session".into();
     }
 
     let mut parts_per_space = Vec::new();
@@ -366,7 +375,7 @@ mod tests {
 
     #[test]
     fn upsert_allocates_slots_and_rolls_backups() {
-        let tmp = std::env::temp_dir().join(format!("spacesnap_test_{}", now_compact_stamp()));
+        let tmp = std::env::temp_dir().join(format!("spacemux_test_{}", now_compact_stamp()));
         let store = LayoutStore::new(tmp.clone(), 2);
 
         let snap = LayoutSnapshot {

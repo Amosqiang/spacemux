@@ -1,3 +1,4 @@
+use crate::reminder::parse_reminder_input;
 use crate::store::{summarize_snapshot, LayoutSnapshot};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -6,6 +7,8 @@ pub enum PaletteAction {
     SaveDirect(String),
     SaveInteractive,
     DeleteDirect(String),
+    AddReminder(String),
+    OpenSettings,
     ToggleMenuIcon,
     OpenConfig,
     Reload,
@@ -77,13 +80,53 @@ pub fn build_palette_rows(layouts: &[LayoutSnapshot], raw_query: &str, menu_visi
     let q = raw_query.trim();
     let ql = q.to_lowercase();
 
-    // 1. Direct `save <name>` or `s <name>`
-    if let Some(rest) = strip_cmd_prefix(q, &["save ", "s "]) {
+    // 0. Quick Reminder (`r` / `r <text>` / `remind <text>`)
+    if ql == "r" || ql == "remind" || ql.starts_with("r ") || ql.starts_with("remind ") {
+        let body = if ql == "r" || ql == "remind" {
+            ""
+        } else if let Some(rest) = strip_cmd_prefix(q, &["remind ", "r "]) {
+            rest.trim()
+        } else {
+            ""
+        };
+
+        if body.is_empty() {
+            return vec![PaletteRow {
+                title: "Add to Apple Reminders…".into(),
+                subtitle: "Type e.g. 'r 明天下午3点开会' · 'r 30分钟后拿快递' · 'r #工作 交周报' · 'r call Bob tomorrow 9am'".into(),
+                badge: "EventKit".into(),
+                app_path: None,
+                action: PaletteAction::Noop,
+                score: 1000,
+            }];
+        }
+
+        let parsed = parse_reminder_input(body);
+        let due_part = match &parsed.human_due {
+            Some(d) => format!("Due: {} (Alarm ON)", d),
+            None => "No due time".into(),
+        };
+        let list_part = match &parsed.list_name {
+            Some(l) => format!("List: #{}", l),
+            None => "Default List".into(),
+        };
+        return vec![PaletteRow {
+            title: format!("+ Reminder: {}", parsed.title),
+            subtitle: format!("{}  ·  {}  ·  Press \u{21a9} to save directly via EventKit", due_part, list_part),
+            badge: "\u{21a9} Add".into(),
+            app_path: None,
+            action: PaletteAction::AddReminder(body.to_string()),
+            score: 1000,
+        }];
+    }
+
+    // 1. Direct `save <name>` or `s <name>` or `new <name>`
+    if let Some(rest) = strip_cmd_prefix(q, &["save ", "new ", "s "]) {
         let name = rest.trim();
         if !name.is_empty() {
             return vec![PaletteRow {
-                title: format!("Save / Overwrite Workspace \"{}\"", name),
-                subtitle: "Press \u{21a9} to capture all Spaces & windows now (auto-backs up previous version)".into(),
+                title: format!("Save / Overwrite Session \"{}\"", name),
+                subtitle: "Press \u{21a9} to capture all Spaces & Z-order now (auto-backs up previous version)".into(),
                 badge: "\u{21a9} Save".into(),
                 app_path: None,
                 action: PaletteAction::SaveDirect(name.to_string()),
@@ -92,11 +135,11 @@ pub fn build_palette_rows(layouts: &[LayoutSnapshot], raw_query: &str, menu_visi
         }
     }
 
-    // 2. Direct `del <query>` or `d <query>`
-    if ql == "del" || ql.starts_with("del ") || ql.starts_with("d ") {
-        let sub_q = if ql == "del" {
+    // 2. Direct `del <query>` or `rm <query>` or `d <query>`
+    if ql == "del" || ql == "rm" || ql.starts_with("del ") || ql.starts_with("rm ") || ql.starts_with("d ") {
+        let sub_q = if ql == "del" || ql == "rm" {
             ""
-        } else if let Some(r) = strip_cmd_prefix(q, &["del ", "d "]) {
+        } else if let Some(r) = strip_cmd_prefix(q, &["del ", "rm ", "d "]) {
             r.trim()
         } else {
             ""
@@ -109,7 +152,7 @@ pub fn build_palette_rows(layouts: &[LayoutSnapshot], raw_query: &str, menu_visi
                     .map(|s| format!("Free Slot {}", s))
                     .unwrap_or_else(|| "\u{21a9} Delete".into());
                 rows.push(PaletteRow {
-                    title: format!("Delete \"{}\"", item.name),
+                    title: format!("Delete Session \"{}\"", item.name),
                     subtitle: format!("{}  ·  Press \u{21a9} to remove snapshot", summarize_snapshot(item, true)),
                     badge,
                     app_path: primary_app_path(item),
@@ -120,7 +163,7 @@ pub fn build_palette_rows(layouts: &[LayoutSnapshot], raw_query: &str, menu_visi
         }
         if rows.is_empty() {
             rows.push(PaletteRow {
-                title: format!("No workspace matching \"{}\"", sub_q),
+                title: format!("No session matching \"{}\"", sub_q),
                 subtitle: "Type another name or Esc to cancel".into(),
                 badge: "—".into(),
                 app_path: None,
@@ -164,7 +207,7 @@ pub fn build_palette_rows(layouts: &[LayoutSnapshot], raw_query: &str, menu_visi
             rows.push(PaletteRow {
                 title: item.name.clone(),
                 subtitle: format!(
-                    "{} windows · {}   |   \u{21a9} Switch · \u{2318}\u{21a9} Overwrite · \u{2325}\u{21a9} Delete",
+                    "{} windows · {}   |   \u{21a9} Attach · \u{2318}\u{21a9} Overwrite · \u{2325}\u{21a9} Delete",
                     item.windows.len(),
                     summary
                 ),
@@ -178,12 +221,12 @@ pub fn build_palette_rows(layouts: &[LayoutSnapshot], raw_query: &str, menu_visi
 
     rows.sort_by(|a, b| b.score.cmp(&a.score));
 
-    // Offer 1-Enter instant creation when typing a new workspace name
-    let reserved = ["save", "reload", "config", "icon", "quit"];
+    // Offer 1-Enter instant creation when typing a new session name
+    let reserved = ["save", "new", "reload", "config", "settings", "icon", "menu", "quit", "exit", "r", "remind"];
     if !q.is_empty() && !exact_match && !reserved.contains(&ql.as_str()) {
         rows.push(PaletteRow {
             title: format!("+ Save Current Desktop as \"{}\"", q),
-            subtitle: "Press \u{21a9} to capture all Spaces & auto-assign next shortcut slot".into(),
+            subtitle: "Press \u{21a9} to capture all Spaces & Z-order and auto-assign next slot".into(),
             badge: "\u{21a9} New".into(),
             app_path: None,
             action: PaletteAction::SaveDirect(q.to_string()),
@@ -191,10 +234,10 @@ pub fn build_palette_rows(layouts: &[LayoutSnapshot], raw_query: &str, menu_visi
         });
     }
 
-    if q.is_empty() || "save".contains(&ql) {
+    if q.is_empty() || "save".contains(&ql) || "new".contains(&ql) {
         rows.push(PaletteRow {
-            title: "+ Save / Preview Current Workspace…".into(),
-            subtitle: "Tip: type \"save <name>\" above for 1-key instant save".into(),
+            title: "+ Save / Preview Current Session…".into(),
+            subtitle: "Tip: type \"save <name>\" or \"r <reminder>\" directly above".into(),
             badge: "\u{2303}\u{2325}\u{2318}S".into(),
             app_path: None,
             action: PaletteAction::SaveInteractive,
@@ -202,10 +245,21 @@ pub fn build_palette_rows(layouts: &[LayoutSnapshot], raw_query: &str, menu_visi
         });
     }
 
+    if q.is_empty() || "settings".contains(&ql) || "preferences".contains(&ql) || "shortcuts".contains(&ql) {
+        rows.push(PaletteRow {
+            title: "Settings & Shortcuts…".into(),
+            subtitle: "Configure Launch at Login, Menu Bar Icon, Hotkeys, and Quick Launch".into(),
+            badge: "\u{2318},".into(),
+            app_path: None,
+            action: PaletteAction::OpenSettings,
+            score: -22,
+        });
+    }
+
     if q.is_empty() || "icon".contains(&ql) || "menu".contains(&ql) {
         rows.push(PaletteRow {
             title: if menu_visible {
-                "Hide Menu Bar Icon (100% Stealth Mode)".into()
+                "Hide Menu Bar Icon (Stealth Mode)".into()
             } else {
                 "Show Menu Bar Icon".into()
             },
@@ -217,10 +271,10 @@ pub fn build_palette_rows(layouts: &[LayoutSnapshot], raw_query: &str, menu_visi
         });
     }
 
-    if q.is_empty() || "config".contains(&ql) || "settings".contains(&ql) {
+    if q.is_empty() || "config".contains(&ql) || "toml".contains(&ql) {
         rows.push(PaletteRow {
             title: "Edit Configuration (config.toml)".into(),
-            subtitle: "Open ~/.config/spacesnap/config.toml in your default editor".into(),
+            subtitle: "Open ~/.config/spacemux/config.toml in your default editor".into(),
             badge: "TOML".into(),
             app_path: None,
             action: PaletteAction::OpenConfig,
@@ -241,8 +295,8 @@ pub fn build_palette_rows(layouts: &[LayoutSnapshot], raw_query: &str, menu_visi
 
     if !q.is_empty() && ("quit".contains(&ql) || "exit".contains(&ql)) {
         rows.push(PaletteRow {
-            title: "Quit SpaceSnap".into(),
-            subtitle: "Stop background hotkey & workspace engine".into(),
+            title: "Quit Spacemux".into(),
+            subtitle: "Stop background hotkey & desktop session engine".into(),
             badge: "\u{2318}Q".into(),
             app_path: None,
             action: PaletteAction::QuitApp,
@@ -286,5 +340,13 @@ mod tests {
         let rows = build_palette_rows(&[], "save Research", false);
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].action, PaletteAction::SaveDirect("Research".into()));
+    }
+
+    #[test]
+    fn reminder_prefix_creates_live_reminder_action() {
+        let rows = build_palette_rows(&[], "r 明天下午3点开会", true);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].action, PaletteAction::AddReminder("明天下午3点开会".into()));
+        assert!(rows[0].title.contains("开会"));
     }
 }

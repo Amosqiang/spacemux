@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::PathBuf;
 
-const LABEL: &str = "io.github.amosqiang.spacesnap";
+const LABEL: &str = "io.github.amosqiang.spacemux";
 
 fn plist_path() -> Option<PathBuf> {
     let home = std::env::var("HOME").ok()?;
@@ -15,7 +15,7 @@ fn plist_path() -> Option<PathBuf> {
 
 pub fn sync_auto_launch(enabled: bool) {
     // Never touch real LaunchAgents when running isolated tests
-    if std::env::var("SPACESNAP_CONFIG_DIR").is_ok() {
+    if std::env::var("SPACEMUX_CONFIG_DIR").is_ok() {
         return;
     }
     let Some(path) = plist_path() else { return };

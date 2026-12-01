@@ -2,6 +2,10 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum OtherAppsAction {
@@ -16,25 +20,82 @@ impl Default for OtherAppsAction {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuickLaunchItem {
+    pub name: String,
+    pub target: String,
+    pub keys: Vec<String>,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct HotkeyConfig {
     pub layout_mods: Vec<String>,
-    pub save_key: String,
-    pub palette_key: String,
-    pub reload_key: String,
+    pub palette: Vec<String>,
+    pub save: Vec<String>,
+    pub reload: Vec<String>,
+    pub reminder: Vec<String>,
     pub max_slots: u8,
+    // Optional legacy v0.1.0 fields for seamless backward compatibility
+    #[serde(default, skip_serializing)]
+    pub save_key: Option<String>,
+    #[serde(default, skip_serializing)]
+    pub palette_key: Option<String>,
+    #[serde(default, skip_serializing)]
+    pub reload_key: Option<String>,
 }
 
 impl Default for HotkeyConfig {
     fn default() -> Self {
         Self {
             layout_mods: vec!["ctrl".into(), "alt".into(), "cmd".into()],
-            save_key: "s".into(),
-            palette_key: "w".into(),
-            reload_key: "r".into(),
+            palette: vec!["ctrl".into(), "alt".into(), "cmd".into(), "w".into()],
+            save: vec!["ctrl".into(), "alt".into(), "cmd".into(), "s".into()],
+            reload: vec!["ctrl".into(), "alt".into(), "cmd".into(), "r".into()],
+            reminder: vec!["alt".into(), "cmd".into(), "r".into()],
             max_slots: 9,
+            save_key: None,
+            palette_key: None,
+            reload_key: None,
         }
+    }
+}
+
+impl HotkeyConfig {
+    pub fn effective_palette(&self) -> Vec<String> {
+        if !self.palette.is_empty() {
+            return self.palette.clone();
+        }
+        let mut v = self.layout_mods.clone();
+        v.push(self.palette_key.clone().unwrap_or_else(|| "w".into()));
+        v
+    }
+
+    pub fn effective_save(&self) -> Vec<String> {
+        if !self.save.is_empty() {
+            return self.save.clone();
+        }
+        let mut v = self.layout_mods.clone();
+        v.push(self.save_key.clone().unwrap_or_else(|| "s".into()));
+        v
+    }
+
+    pub fn effective_reload(&self) -> Vec<String> {
+        if !self.reload.is_empty() {
+            return self.reload.clone();
+        }
+        let mut v = self.layout_mods.clone();
+        v.push(self.reload_key.clone().unwrap_or_else(|| "r".into()));
+        v
+    }
+
+    pub fn effective_reminder(&self) -> Vec<String> {
+        if !self.reminder.is_empty() {
+            return self.reminder.clone();
+        }
+        vec!["alt".into(), "cmd".into(), "r".into()]
     }
 }
 
@@ -80,12 +141,13 @@ pub struct Config {
     pub ignore_on_capture: Vec<String>,
     pub hotkeys: HotkeyConfig,
     pub snap_keys: SnapHotkeys,
+    pub quick_launch: Vec<QuickLaunchItem>,
 }
 
 impl Default for Config {
     fn default() -> Self {
         Self {
-            show_menu_icon: false,
+            show_menu_icon: true,
             auto_launch: true,
             lock_space_order: true,
             other_apps_action: OtherAppsAction::Quit,
@@ -108,46 +170,60 @@ impl Default for Config {
             ],
             hotkeys: HotkeyConfig::default(),
             snap_keys: SnapHotkeys::default(),
+            quick_launch: vec![
+                QuickLaunchItem {
+                    name: "Finder (Downloads)".into(),
+                    target: "~/Downloads".into(),
+                    keys: vec!["alt".into(), "cmd".into(), "w".into()],
+                    enabled: true,
+                },
+                QuickLaunchItem {
+                    name: "App Library".into(),
+                    target: "/System/Applications/Apps.app".into(),
+                    keys: vec!["cmd".into(), "l".into()],
+                    enabled: true,
+                },
+            ],
         }
     }
 }
 
 pub fn default_config_dir() -> PathBuf {
-    if let Ok(custom) = std::env::var("SPACESNAP_CONFIG_DIR") {
+    if let Ok(custom) = std::env::var("SPACEMUX_CONFIG_DIR") {
         if !custom.trim().is_empty() {
             return PathBuf::from(custom);
         }
     }
     let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
-    PathBuf::from(home).join(".config").join("spacesnap")
+    PathBuf::from(home).join(".config").join("spacemux")
 }
 
 pub fn default_config_template() -> &'static str {
     r#"# ============================================================================
-# SpaceSnap Configuration (~/.config/spacesnap/config.toml)
-# Press Ctrl + Opt + Cmd + R (or run `spacesnap reload`) to apply changes!
+# Spacemux Configuration (~/.config/spacemux/config.toml)
+# Edit visually via Menu Bar -> Settings & Shortcuts, or ask any AI after
+# running `spacemux ai`, then run `spacemux reload` (or Ctrl+Opt+Cmd+R)!
 # ============================================================================
 
-# false = 100% invisible (0 menu bar icons, 0 Dock icons)
-# true  = show minimal status icon in macOS menu bar
-show_menu_icon = false
+# Show minimal Spacemux status icon in the macOS Menu Bar
+show_menu_icon = true
 
-# Launch SpaceSnap automatically at macOS login
+# Launch Spacemux automatically at macOS login
 auto_launch = true
 
 # Prevent macOS from randomly shuffling Desktop 1..9 order based on recent use
 lock_space_order = true
 
-# How to handle running apps NOT in the target workspace snapshot:
+# How to handle running apps NOT in the target session snapshot:
 #   "quit" = quit unused apps cleanly (frees RAM, cleanest desktop)
 #   "hide" = hide unused apps in background (keeps unsaved docs open)
 #   "none" = leave other apps untouched
 other_apps_action = "quit"
 
-# Automatically close stray Finder windows when switching workspaces
+# Automatically close stray Finder windows when switching sessions
 close_finder_on_restore = true
 
-# Number of rolling layout backups to keep in ~/.config/spacesnap/backups/
+# Number of rolling session backups to keep in ~/.config/spacemux/backups/
 max_backups = 10
 
 # Left Option + 1..N instant Desktop switching (Right Option is NEVER touched!)
@@ -157,12 +233,12 @@ left_opt_space_count = 6
 # Built-in zero-latency window snapping (replaces Rectangle / Magnet)
 enable_window_snap = true
 
-# Apps that should NEVER be quit during workspace restore (macOS Bundle IDs)
+# Apps that should NEVER be quit during session restore (macOS Bundle IDs)
 keep_alive_apps = [
   "io.github.clash-verge-ninja.clash-verge-ninja",
 ]
 
-# Transient utilities ignored when saving a snapshot
+# Transient utilities ignored when saving a session snapshot
 ignore_on_capture = [
   "com.apple.ActivityMonitor",
   "com.apple.systempreferences",
@@ -175,10 +251,11 @@ ignore_on_capture = [
 
 [hotkeys]
 layout_mods = ["ctrl", "alt", "cmd"]
-save_key = "s"       # Ctrl+Opt+Cmd+S -> Save / overwrite snapshot
-palette_key = "w"    # Ctrl+Opt+Cmd+W -> Instant frosted glass search palette
-reload_key = "r"     # Ctrl+Opt+Cmd+R -> Hot-reload config.toml
-max_slots = 9        # Ctrl+Opt+Cmd+1..9 -> Instant workspace restore
+palette = ["ctrl", "alt", "cmd", "w"]   # Session search palette
+save = ["ctrl", "alt", "cmd", "s"]      # Save / overwrite session
+reload = ["ctrl", "alt", "cmd", "r"]    # Hot-reload config.toml
+reminder = ["alt", "cmd", "r"]          # Quick Add to Apple Reminders
+max_slots = 9                           # layout_mods + 1..9 -> instant attach
 
 [snap_keys]
 left_half = ["alt", "cmd", "left"]
@@ -188,6 +265,18 @@ bottom_half = ["alt", "cmd", "down"]
 maximize = ["alt", "cmd", "return"]
 toggle_third = ["ctrl", "cmd", "t"]
 toggle_two_thirds = ["ctrl", "cmd", "y"]
+
+[[quick_launch]]
+name = "Finder (Downloads)"
+target = "~/Downloads"
+keys = ["alt", "cmd", "w"]
+enabled = true
+
+[[quick_launch]]
+name = "App Library"
+target = "/System/Applications/Apps.app"
+keys = ["cmd", "l"]
+enabled = true
 "#
 }
 
@@ -204,6 +293,17 @@ impl Config {
             Err(_) => Self::default(),
         }
     }
+
+    pub fn save_to_dir(&self, dir: &Path) -> Result<(), String> {
+        fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        let header = "# Spacemux Configuration (~/.config/spacemux/config.toml)\n# Run `spacemux ai` to inspect schema & app Bundle IDs, or edit in Settings.\n\n";
+        let body = toml::to_string_pretty(self).map_err(|e| e.to_string())?;
+        let path = dir.join("config.toml");
+        let tmp = dir.join("config.toml.tmp");
+        fs::write(&tmp, format!("{}{}", header, body)).map_err(|e| e.to_string())?;
+        fs::rename(&tmp, &path).map_err(|e| e.to_string())?;
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -213,9 +313,13 @@ mod tests {
     #[test]
     fn default_template_parses_cleanly() {
         let parsed: Config = toml::from_str(default_config_template()).expect("valid TOML");
-        assert!(!parsed.show_menu_icon);
+        assert!(parsed.show_menu_icon);
         assert_eq!(parsed.left_opt_space_count, 6);
         assert_eq!(parsed.other_apps_action, OtherAppsAction::Quit);
-        assert_eq!(parsed.hotkeys.palette_key, "w");
+        assert_eq!(parsed.hotkeys.effective_palette(), vec!["ctrl", "alt", "cmd", "w"]);
+        assert_eq!(parsed.hotkeys.effective_reminder(), vec!["alt", "cmd", "r"]);
+        assert_eq!(parsed.quick_launch.len(), 2);
+        assert_eq!(parsed.quick_launch[0].target, "~/Downloads");
+        assert_eq!(parsed.quick_launch[1].target, "/System/Applications/Apps.app");
     }
 }

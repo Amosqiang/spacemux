@@ -69,12 +69,50 @@ typedef struct {
     const char *app_path;
 } CPaletteItem;
 
+typedef struct {
+    char name[64];
+    char target[384];
+    char combo[64];
+    int32_t enabled;
+} CQuickLaunchEntry;
+
+typedef struct {
+    int32_t auto_launch;
+    int32_t show_menu_icon;
+    int32_t other_apps_mode; // 0 = Quit, 1 = Hide, 2 = None
+    int32_t close_finder_on_restore;
+    int32_t lock_space_order;
+    int32_t enable_left_opt_space_switch;
+    int32_t left_opt_space_count;
+    int32_t enable_window_snap;
+
+    char layout_mods[64];
+    char palette_combo[64];
+    char save_combo[64];
+    char reload_combo[64];
+    char reminder_combo[64];
+
+    char snap_left[64];
+    char snap_right[64];
+    char snap_top[64];
+    char snap_bottom[64];
+    char snap_max[64];
+    char snap_third[64];
+    char snap_two_thirds[64];
+
+    char config_dir[384];
+    int32_t quick_launch_count;
+    CQuickLaunchEntry quick_launch[16];
+} CSettingsModel;
+
 typedef void (*HotkeyCallback)(uint32_t hotkey_id);
 typedef void (*LeftOptCallback)(int32_t space_index_1based);
 typedef void (*PaletteQueryCallback)(const char *query);
 typedef void (*PaletteSelectCallback)(int32_t row_index, int32_t cmd_held, int32_t alt_held);
 typedef void (*UrlActionCallback)(const char *url_str);
 typedef void (*MenuActionCallback)(int32_t action_id, int32_t slot_or_idx);
+typedef void (*SettingsSaveCallback)(const CSettingsModel *model);
+typedef void (*SettingsRecordingCallback)(int32_t is_recording);
 
 int32_t ss_has_accessibility_permission(int32_t prompt);
 int32_t ss_bridged_move_available(void);
@@ -99,6 +137,16 @@ int32_t ss_close_all_finder_windows(void);
 int32_t ss_launch_or_unhide_app(const char *bundle_id, const char *app_path);
 void ss_send_cmd_n_to_pid(int32_t pid);
 void ss_hide_or_quit_app(int32_t pid, int32_t quit);
+int32_t ss_trigger_quick_launch(const char *target);
+
+int32_t ss_reminders_auth_status(void);
+int32_t ss_add_reminder(
+    const char *title,
+    const char *list_name,
+    int64_t due_epoch_secs,
+    char *out_err,
+    int32_t err_cap
+);
 
 void ss_clear_hotkeys(void);
 int32_t ss_register_hotkey(uint32_t hotkey_id, uint32_t key_code, uint32_t carbon_mods);
@@ -107,11 +155,18 @@ void ss_configure_left_opt_tap(int32_t enabled, int32_t max_spaces);
 void ss_show_toast(const char *message, double duration_sec);
 int32_t ss_prompt_save_dialog(const char *summary_body, char *out_name, int32_t max_len);
 void ss_open_palette(void);
+void ss_open_palette_with_query(const char *initial_query);
 void ss_close_palette(void);
 void ss_set_palette_items(const CPaletteItem *items, int32_t count);
 
 void ss_set_menu_icon_visible(int32_t visible);
-void ss_update_menu_layouts(const char *const *names, const int32_t *slots, int32_t count);
+void ss_update_menu_state(
+    int32_t auto_launch,
+    const char *const *names,
+    const int32_t *slots,
+    int32_t count
+);
+void ss_open_settings(const CSettingsModel *model);
 void ss_open_file_in_editor(const char *path);
 
 void ss_run_app(
@@ -120,7 +175,9 @@ void ss_run_app(
     PaletteQueryCallback on_palette_query,
     PaletteSelectCallback on_palette_select,
     UrlActionCallback on_url,
-    MenuActionCallback on_menu
+    MenuActionCallback on_menu,
+    SettingsSaveCallback on_settings_save,
+    SettingsRecordingCallback on_settings_recording
 );
 void ss_quit_app(void);
 

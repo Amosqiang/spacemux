@@ -4,7 +4,7 @@ import CoreGraphics
 import Foundation
 
 let outIcns = CommandLine.arguments.count > 1 ? CommandLine.arguments[1] : "assets/AppIcon.icns"
-let iconsetPath = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("SpaceSnap_\(ProcessInfo.processInfo.processIdentifier).iconset")
+let iconsetPath = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("Spacemux_\(ProcessInfo.processInfo.processIdentifier).iconset")
 
 try? FileManager.default.removeItem(at: iconsetPath)
 try FileManager.default.createDirectory(at: iconsetPath, withIntermediateDirectories: true)

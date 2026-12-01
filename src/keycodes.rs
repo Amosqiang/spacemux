@@ -8,10 +8,10 @@ pub fn parse_carbon_mods(mods: &[String]) -> u32 {
     let mut mask = 0u32;
     for m in mods {
         match m.trim().to_lowercase().as_str() {
-            "cmd" | "command" | "super" => mask |= CMD_KEY,
-            "alt" | "opt" | "option" => mask |= OPTION_KEY,
-            "ctrl" | "control" => mask |= CONTROL_KEY,
-            "shift" => mask |= SHIFT_KEY,
+            "cmd" | "command" | "super" | "\u{2318}" => mask |= CMD_KEY,
+            "alt" | "opt" | "option" | "\u{2325}" => mask |= OPTION_KEY,
+            "ctrl" | "control" | "\u{2303}" => mask |= CONTROL_KEY,
+            "shift" | "\u{21e7}" => mask |= SHIFT_KEY,
             _ => {}
         }
     }
@@ -26,6 +26,67 @@ pub fn parse_combo(spec: &[String]) -> Option<(u32, u32)> {
     let kc = mac_keycode(key_str)?;
     let mods = parse_carbon_mods(&spec[..spec.len() - 1]);
     Some((kc, mods))
+}
+
+#[allow(dead_code)]
+pub fn parse_combo_str(s: &str) -> Option<(u32, u32)> {
+    let parts = string_to_combo(s);
+    parse_combo(&parts)
+}
+
+pub fn combo_to_string(spec: &[String]) -> String {
+    spec.iter()
+        .map(|s| s.trim().to_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join("+")
+}
+
+pub fn string_to_combo(s: &str) -> Vec<String> {
+    s.split('+')
+        .map(|p| p.trim().to_lowercase())
+        .filter(|p| !p.is_empty())
+        .collect()
+}
+
+pub fn pretty_combo(spec: &[String]) -> String {
+    if spec.is_empty() {
+        return String::new();
+    }
+    let mut out = String::new();
+    let mods = if spec.len() > 1 {
+        parse_carbon_mods(&spec[..spec.len() - 1])
+    } else {
+        0
+    };
+    if (mods & CONTROL_KEY) != 0 {
+        out.push('\u{2303}');
+    }
+    if (mods & OPTION_KEY) != 0 {
+        out.push('\u{2325}');
+    }
+    if (mods & SHIFT_KEY) != 0 {
+        out.push('\u{21e7}');
+    }
+    if (mods & CMD_KEY) != 0 {
+        out.push('\u{2318}');
+    }
+    if let Some(last) = spec.last() {
+        let pretty_key = match last.trim().to_lowercase().as_str() {
+            "left" => "\u{2190}".to_string(),
+            "right" => "\u{2192}".to_string(),
+            "up" => "\u{2191}".to_string(),
+            "down" => "\u{2193}".to_string(),
+            "return" | "enter" => "\u{21a9}".to_string(),
+            "space" => "Space".to_string(),
+            "tab" => "\u{21e5}".to_string(),
+            "escape" | "esc" => "\u{238b}".to_string(),
+            "delete" | "backspace" => "\u{232b}".to_string(),
+            other => other.to_uppercase(),
+        };
+        out.push_str(&pretty_key);
+    }
+    out
 }
 
 pub fn mac_keycode(key: &str) -> Option<u32> {
@@ -68,8 +129,10 @@ pub fn mac_keycode(key: &str) -> Option<u32> {
         "return" | "enter" => Some(0x24),
         "l" => Some(0x25),
         "j" => Some(0x26),
+        "'" | "quote" => Some(0x27),
         "k" => Some(0x28),
         ";" => Some(0x29),
+        "\\" | "backslash" => Some(0x2A),
         "," => Some(0x2B),
         "/" => Some(0x2C),
         "n" => Some(0x2D),
@@ -77,7 +140,21 @@ pub fn mac_keycode(key: &str) -> Option<u32> {
         "." => Some(0x2F),
         "tab" => Some(0x30),
         "space" => Some(0x31),
+        "`" | "grave" => Some(0x32),
+        "delete" | "backspace" => Some(0x33),
         "escape" | "esc" => Some(0x35),
+        "f5" => Some(0x60),
+        "f6" => Some(0x61),
+        "f7" => Some(0x62),
+        "f3" => Some(0x63),
+        "f8" => Some(0x64),
+        "f9" => Some(0x65),
+        "f11" => Some(0x67),
+        "f10" => Some(0x6D),
+        "f12" => Some(0x6F),
+        "f4" => Some(0x76),
+        "f2" => Some(0x78),
+        "f1" => Some(0x7A),
         "left" => Some(0x7B),
         "right" => Some(0x7C),
         "down" => Some(0x7D),

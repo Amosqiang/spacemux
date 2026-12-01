@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. v0.1.0)"
+        description: "Release tag (e.g. v0.2.0)"
         required: true
-        default: "v0.1.0"
+        default: "v0.2.0"
 
 permissions:
   contents: write
@@ -39,10 +39,10 @@ jobs:
           cargo build --release --target x86_64-apple-darwin
           mkdir -p target/universal
           lipo -create \
-            -output target/universal/spacesnap \
-            target/aarch64-apple-darwin/release/spacesnap \
-            target/x86_64-apple-darwin/release/spacesnap
-          file target/universal/spacesnap
+            -output target/universal/spacemux \
+            target/aarch64-apple-darwin/release/spacemux \
+            target/x86_64-apple-darwin/release/spacemux
+          file target/universal/spacemux
 
       - name: Package Universal .app, .zip, and .dmg
         run: |
@@ -52,7 +52,7 @@ jobs:
           fi
           VER="${RAW_TAG#v}"
           swift scripts/generate_icon.swift assets/AppIcon.icns
-          bash scripts/package.sh "$VER" universal target/universal/spacesnap
+          bash scripts/package.sh "$VER" universal target/universal/spacemux
 
       - name: Publish / Update GitHub Release Assets
         env:
@@ -63,12 +63,12 @@ jobs:
             RAW_TAG="${{ inputs.tag }}"
           fi
           if gh release view "$RAW_TAG" >/dev/null 2>&1; then
-            gh release upload "$RAW_TAG" dist/SpaceSnap-*-universal.dmg dist/SpaceSnap-*-universal.zip dist/SHA256SUMS-universal.txt --clobber
+            gh release upload "$RAW_TAG" dist/Spacemux-*-universal.dmg dist/Spacemux-*-universal.zip dist/SHA256SUMS-universal.txt --clobber
           else
             gh release create "$RAW_TAG" \
-              dist/SpaceSnap-*-universal.dmg \
-              dist/SpaceSnap-*-universal.zip \
+              dist/Spacemux-*-universal.dmg \
+              dist/Spacemux-*-universal.zip \
               dist/SHA256SUMS-universal.txt \
-              --title "SpaceSnap ${RAW_TAG}" \
+              --title "Spacemux ${RAW_TAG}" \
               --generate-notes
           fi

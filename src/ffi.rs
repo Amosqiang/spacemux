@@ -1,4 +1,4 @@
-use std::os::raw::{c_char, c_double, c_int, c_uint, c_ulonglong};
+use std::os::raw::{c_char, c_double, c_int, c_longlong, c_uint, c_ulonglong};
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
@@ -77,12 +77,66 @@ pub struct CPaletteItem {
     pub app_path: *const c_char,
 }
 
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct CQuickLaunchEntry {
+    pub name: [c_char; 64],
+    pub target: [c_char; 384],
+    pub combo: [c_char; 64],
+    pub enabled: c_int,
+}
+
+impl Default for CQuickLaunchEntry {
+    fn default() -> Self {
+        unsafe { std::mem::zeroed() }
+    }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct CSettingsModel {
+    pub auto_launch: c_int,
+    pub show_menu_icon: c_int,
+    pub other_apps_mode: c_int,
+    pub close_finder_on_restore: c_int,
+    pub lock_space_order: c_int,
+    pub enable_left_opt_space_switch: c_int,
+    pub left_opt_space_count: c_int,
+    pub enable_window_snap: c_int,
+
+    pub layout_mods: [c_char; 64],
+    pub palette_combo: [c_char; 64],
+    pub save_combo: [c_char; 64],
+    pub reload_combo: [c_char; 64],
+    pub reminder_combo: [c_char; 64],
+
+    pub snap_left: [c_char; 64],
+    pub snap_right: [c_char; 64],
+    pub snap_top: [c_char; 64],
+    pub snap_bottom: [c_char; 64],
+    pub snap_max: [c_char; 64],
+    pub snap_third: [c_char; 64],
+    pub snap_two_thirds: [c_char; 64],
+
+    pub config_dir: [c_char; 384],
+    pub quick_launch_count: c_int,
+    pub quick_launch: [CQuickLaunchEntry; 16],
+}
+
+impl Default for CSettingsModel {
+    fn default() -> Self {
+        unsafe { std::mem::zeroed() }
+    }
+}
+
 pub type HotkeyCallback = extern "C" fn(hotkey_id: c_uint);
 pub type LeftOptCallback = extern "C" fn(space_index_1based: c_int);
 pub type PaletteQueryCallback = extern "C" fn(query: *const c_char);
 pub type PaletteSelectCallback = extern "C" fn(row_index: c_int, cmd_held: c_int, alt_held: c_int);
 pub type UrlActionCallback = extern "C" fn(url_str: *const c_char);
 pub type MenuActionCallback = extern "C" fn(action_id: c_int, slot_or_idx: c_int);
+pub type SettingsSaveCallback = extern "C" fn(model: *const CSettingsModel);
+pub type SettingsRecordingCallback = extern "C" fn(is_recording: c_int);
 
 extern "C" {
     pub fn ss_has_accessibility_permission(prompt: c_int) -> c_int;
@@ -108,6 +162,16 @@ extern "C" {
     pub fn ss_launch_or_unhide_app(bundle_id: *const c_char, app_path: *const c_char) -> c_int;
     pub fn ss_send_cmd_n_to_pid(pid: c_int);
     pub fn ss_hide_or_quit_app(pid: c_int, quit: c_int);
+    pub fn ss_trigger_quick_launch(target: *const c_char) -> c_int;
+
+    pub fn ss_reminders_auth_status() -> c_int;
+    pub fn ss_add_reminder(
+        title: *const c_char,
+        list_name: *const c_char,
+        due_epoch_secs: c_longlong,
+        out_err: *mut c_char,
+        err_cap: c_int,
+    ) -> c_int;
 
     pub fn ss_clear_hotkeys();
     pub fn ss_register_hotkey(hotkey_id: c_uint, key_code: c_uint, carbon_mods: c_uint) -> c_int;
@@ -116,11 +180,18 @@ extern "C" {
     pub fn ss_show_toast(message: *const c_char, duration_sec: c_double);
     pub fn ss_prompt_save_dialog(summary_body: *const c_char, out_name: *mut c_char, max_len: c_int) -> c_int;
     pub fn ss_open_palette();
+    pub fn ss_open_palette_with_query(initial_query: *const c_char);
     pub fn ss_close_palette();
     pub fn ss_set_palette_items(items: *const CPaletteItem, count: c_int);
 
     pub fn ss_set_menu_icon_visible(visible: c_int);
-    pub fn ss_update_menu_layouts(names: *const *const c_char, slots: *const c_int, count: c_int);
+    pub fn ss_update_menu_state(
+        auto_launch: c_int,
+        names: *const *const c_char,
+        slots: *const c_int,
+        count: c_int,
+    );
+    pub fn ss_open_settings(model: *const CSettingsModel);
     pub fn ss_open_file_in_editor(path: *const c_char);
 
     pub fn ss_run_app(
@@ -130,6 +201,8 @@ extern "C" {
         on_palette_select: PaletteSelectCallback,
         on_url: UrlActionCallback,
         on_menu: MenuActionCallback,
+        on_settings_save: SettingsSaveCallback,
+        on_settings_recording: SettingsRecordingCallback,
     );
     pub fn ss_quit_app();
 }
@@ -141,4 +214,18 @@ pub fn c_buf_to_string(buf: &[c_char]) -> String {
         .map(|&c| c as u8)
         .collect();
     String::from_utf8_lossy(&bytes).into_owned()
+}
+
+pub fn write_str_to_c_buf(dst: &mut [c_char], src: &str) {
+    for b in dst.iter_mut() {
+        *b = 0;
+    }
+    if dst.is_empty() {
+        return;
+    }
+    let bytes = src.as_bytes();
+    let len = bytes.len().min(dst.len() - 1);
+    for i in 0..len {
+        dst[i] = bytes[i] as c_char;
+    }
 }
