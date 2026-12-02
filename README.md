@@ -4,6 +4,8 @@
 >
 > **macOS 桌面版 tmux**：纯 Rust + 原生 AppKit / SkyLight / EventKit 打造的极速桌面会话引擎，单文件 ~1 MB，常驻物理内存仅 ~9 MB，彻底替代 Hammerspoon + Rectangle + Alfred 常用热键。
 
+🌐 **Official Website / 官网主页**: **[https://amosqiang.github.io/spacemux/](https://amosqiang.github.io/spacemux/)**
+
 ---
 
 ## Install via Homebrew (Recommended)

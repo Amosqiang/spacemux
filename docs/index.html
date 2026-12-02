@@ -1,0 +1,565 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Spacemux — macOS 桌面版 tmux</title>
+  <meta name="description" content="Spacemux — tmux for macOS Desktops. Pure Rust + AppKit / SkyLight / EventKit multi-Space session snapshots, exact Z-order restore, 0ms window snapping, Left-Option Space switching, and <2ms Apple Reminders." />
+  <meta name="theme-color" content="#050811" />
+  <link rel="canonical" href="https://amosqiang.github.io/spacemux/" />
+  <link rel="icon" type="image/png" sizes="64x64" href="./assets/favicon-64.png" />
+  <link rel="apple-touch-icon" sizes="180x180" href="./assets/apple-touch-icon.png" />
+
+  <!-- OpenGraph / Social Cards -->
+  <meta property="og:type" content="website" />
+  <meta property="og:url" content="https://amosqiang.github.io/spacemux/" />
+  <meta property="og:title" content="Spacemux — tmux for macOS Desktops" />
+  <meta property="og:description" content="Save, detach, and millisecond-attach your entire multi-Space macOS desktop with exact Z-order, 0ms window tiling, and <2ms EventKit reminders. ~1 MB binary, ~9 MB RAM." />
+  <meta property="og:image" content="https://amosqiang.github.io/spacemux/assets/og-card.png" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="Spacemux — tmux for macOS Desktops" />
+  <meta name="twitter:description" content="Pure Rust + native macOS SkyLight/EventKit desktop session engine. ~1 MB binary, ~9 MB RAM." />
+  <meta name="twitter:image" content="https://amosqiang.github.io/spacemux/assets/og-card.png" />
+
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div class="bg-canvas" aria-hidden="true">
+    <div class="aurora aurora-blue"></div>
+    <div class="aurora aurora-emerald"></div>
+    <div class="aurora aurora-cyan"></div>
+    <div class="bg-grid"></div>
+  </div>
+
+  <!-- Sticky Frosted-Glass Navbar -->
+  <header class="navbar">
+    <div class="container nav-inner">
+      <a class="brand" href="#top" aria-label="Spacemux Home">
+        <img src="./assets/icon-512.png" alt="Spacemux Icon" class="brand-icon" width="32" height="32" />
+        <span class="brand-name">Spacemux</span>
+        <span class="version-pill" id="nav-version">v0.4.0</span>
+      </a>
+
+      <nav class="nav-links" aria-label="Primary Navigation">
+        <a href="#demo" data-i18n="nav.demo">交互演示</a>
+        <a href="#features" data-i18n="nav.features">核心特性</a>
+        <a href="#cli" data-i18n="nav.cli">CLI &amp; AI</a>
+        <a href="#shortcuts" data-i18n="nav.shortcuts">快捷键</a>
+        <a href="#install" data-i18n="nav.install">安装</a>
+      </nav>
+
+      <div class="nav-actions">
+        <div class="lang-switch" role="group" aria-label="Language Switcher">
+          <button type="button" class="lang-btn active" data-lang="zh">中文</button>
+          <button type="button" class="lang-btn" data-lang="en">EN</button>
+        </div>
+        <a class="btn-github" href="https://github.com/Amosqiang/spacemux" target="_blank" rel="noopener noreferrer">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true">
+            <path d="M12 0.297C5.37 0.297 0 5.67 0 12.297c0 5.303 3.438 9.8 8.205 11.385.6.113.82-.258.82-.577 0-.285-.01-1.04-.015-2.04-3.338.724-4.042-1.61-4.042-1.61-.546-1.385-1.335-1.755-1.335-1.755-1.087-.744.084-.729.084-.729 1.205.084 1.838 1.236 1.838 1.236 1.07 1.835 2.809 1.305 3.495.998.108-.776.417-1.305.76-1.605-2.665-.3-5.466-1.332-5.466-5.93 0-1.31.465-2.38 1.235-3.22-.135-.303-.54-1.523.105-3.176 0 0 1.005-.322 3.3 1.23.96-.267 1.98-.399 3-.405 1.02.006 2.04.138 3 .405 2.28-1.552 3.285-1.23 3.285-1.23.645 1.653.24 2.873.12 3.176.765.84 1.23 1.91 1.23 3.22 0 4.61-2.805 5.625-5.475 5.92.42.36.81 1.096.81 2.22 0 1.606-.015 2.896-.015 3.286 0 .315.21.69.825.57C20.565 22.092 24 17.592 24 12.297c0-6.627-5.373-12-12-12"/>
+          </svg>
+          <span>GitHub</span>
+          <span class="star-badge" id="gh-stars" hidden></span>
+        </a>
+      </div>
+    </div>
+  </header>
+
+  <main id="top">
+    <!-- Hero Section -->
+    <section class="hero">
+      <div class="container hero-inner">
+        <div class="eyebrow-pill">
+          <span class="pulse-dot"></span>
+          <span data-i18n="hero.eyebrow">纯 Rust + 原生 AppKit / SkyLight / EventKit · 支持 Apple Silicon &amp; Intel</span>
+        </div>
+
+        <div class="hero-icon-wrap">
+          <div class="hero-icon-glow"></div>
+          <img src="./assets/icon-512.png" alt="Spacemux App Icon" class="hero-icon" width="92" height="92" />
+        </div>
+
+        <h1 class="hero-title" data-i18n="hero.title">macOS 桌面版 tmux。</h1>
+        <p class="hero-subtitle" data-i18n="hero.subtitle">
+          毫秒级保存、分离与恢复整台 Mac 的多桌面工作区——精准还原窗口前后层级（Z-Order），内置快捷键录制面板、0ms 窗口分屏、左 Option 秒切桌面、EventKit 极速提醒与 AI 原生 CLI。
+        </p>
+
+        <!-- Primary Install & Download Bar -->
+        <div class="cta-group" id="install">
+          <div class="brew-box" title="Click to copy Homebrew command">
+            <span class="brew-prompt">$</span>
+            <code class="brew-cmd" id="brew-command">brew install --cask Amosqiang/tap/spacemux</code>
+            <button type="button" class="btn-copy" data-copy-target="brew-command" data-i18n="hero.copy">复制命令</button>
+          </div>
+
+          <div class="cta-buttons">
+            <a class="btn-primary" id="dmg-download-btn" href="https://github.com/Amosqiang/spacemux/releases/download/v0.4.0/Spacemux-v0.4.0-universal.dmg">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+                <polyline points="7 10 12 15 17 10"/>
+                <line x1="12" y1="15" x2="12" y2="3"/>
+              </svg>
+              <span data-i18n="hero.download">下载 Universal .dmg</span>
+              <span class="btn-tag" id="dmg-version-tag">v0.4.0</span>
+            </a>
+
+            <a class="btn-secondary" href="https://github.com/Amosqiang/spacemux/releases/latest" target="_blank" rel="noopener noreferrer" data-i18n="hero.releases">
+              查看全部版本
+            </a>
+          </div>
+        </div>
+
+        <!-- Gatekeeper Tip for direct DMG users -->
+        <div class="gatekeeper-tip glass-pill">
+          <span class="tip-badge" data-i18n="hero.tipBadge">直装提示</span>
+          <span class="tip-text" data-i18n="hero.tipText">Homebrew 安装已自动免检；若直接下载 .dmg 首次打开提示未签名，终端运行：</span>
+          <code class="inline-cmd" id="xattr-cmd">xattr -cr /Applications/Spacemux.app</code>
+          <button type="button" class="btn-mini-copy" data-copy-target="xattr-cmd" data-i18n="hero.copyShort">复制</button>
+        </div>
+
+        <!-- 4 Key Metric Cards -->
+        <div class="stats-grid">
+          <div class="stat-card glass">
+            <div class="stat-value">~1 MB</div>
+            <div class="stat-label" data-i18n="stats.binary">单文件原生体积</div>
+          </div>
+          <div class="stat-card glass">
+            <div class="stat-value">~9 MB</div>
+            <div class="stat-label" data-i18n="stats.ram">常驻物理内存</div>
+          </div>
+          <div class="stat-card glass">
+            <div class="stat-value">&lt; 2 ms</div>
+            <div class="stat-label" data-i18n="stats.reminder">EventKit 写入提醒</div>
+          </div>
+          <div class="stat-card glass">
+            <div class="stat-value">0 ms</div>
+            <div class="stat-label" data-i18n="stats.tiling">原生分屏与层级还原</div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Interactive macOS Multi-Space & HUD Stage -->
+    <section class="section" id="demo">
+      <div class="container">
+        <div class="section-head">
+          <span class="section-kicker" data-i18n="demo.kicker">INTERACTIVE PREVIEW</span>
+          <h2 class="section-title" data-i18n="demo.title">像切换 tmux 会话一样，毫秒切换整台 Mac 桌面</h2>
+          <p class="section-desc" data-i18n="demo.desc">点击下方工作区快照或窗口分屏快捷键，实时体验 Spacemux 的 Z-Order 窗口还原、深色 HUD 面板与 0ms 分屏。</p>
+        </div>
+
+        <!-- Control Bar -->
+        <div class="demo-toolbar">
+          <div class="preset-tabs" role="tablist">
+            <button type="button" class="preset-btn active" data-preset="code" role="tab" aria-selected="true">
+              <kbd>⌃⌥⌘1</kbd>
+              <span data-i18n="demo.presetCode">专注编程</span>
+            </button>
+            <button type="button" class="preset-btn" data-preset="paper" role="tab" aria-selected="false">
+              <kbd>⌃⌥⌘2</kbd>
+              <span data-i18n="demo.presetPaper">论文研读</span>
+            </button>
+            <button type="button" class="preset-btn" data-preset="remind" role="tab" aria-selected="false">
+              <kbd>⌥⌘R</kbd>
+              <span data-i18n="demo.presetRemind">极速提醒</span>
+            </button>
+          </div>
+
+          <button type="button" class="hud-toggle-btn" id="toggle-hud-btn">
+            <kbd>⌃⌥⌘W</kbd>
+            <span data-i18n="demo.toggleHud">呼出 HUD 面板</span>
+          </button>
+        </div>
+
+        <!-- Simulated macOS Desktop -->
+        <div class="mac-stage glass">
+          <!-- macOS Menu Bar -->
+          <div class="mac-menubar">
+            <div class="menubar-left">
+              <span class="apple-mark"></span>
+              <span class="menubar-app" id="stage-active-app">Ghostty</span>
+              <div class="space-pills" id="space-pills">
+                <button type="button" class="space-pill active" data-space="1">Space 1</button>
+                <button type="button" class="space-pill" data-space="2">Space 2</button>
+                <button type="button" class="space-pill" data-space="3">Space 3</button>
+              </div>
+            </div>
+            <div class="menubar-right">
+              <span class="menubar-session-tag" id="stage-session-label">Session: Deep Code</span>
+              <span class="menubar-reticle" title="Spacemux Menu Bar Icon">
+                <svg viewBox="0 0 20 20" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+                  <path d="M3 6V3h3M14 3h3v3M3 14v3h3M17 14v3h-3"/>
+                  <rect x="6" y="6" width="4" height="8" rx="1" fill="currentColor" stroke="none"/>
+                  <rect x="11" y="6" width="3" height="3.5" rx="0.8" fill="currentColor" stroke="none"/>
+                  <rect x="11" y="10.5" width="3" height="3.5" rx="0.8" fill="currentColor" stroke="none"/>
+                </svg>
+              </span>
+              <span class="menubar-clock">15:24</span>
+            </div>
+          </div>
+
+          <!-- Desktop Wallpaper Area -->
+          <div class="mac-desktop" id="mac-desktop">
+            <!-- Mock Window 1 (Focused / Snappable) -->
+            <div class="mock-win win-primary focused" id="win-1" data-win="1">
+              <div class="win-titlebar">
+                <span class="traffic-lights"><i></i><i></i><i></i></span>
+                <span class="win-title" id="win-1-title">Ghostty — ~/spacemux</span>
+                <span class="z-badge" id="win-1-z">zIndex: 0 · Top</span>
+              </div>
+              <div class="win-body" id="win-1-body">
+                <div class="code-line"><span class="c-muted">$</span> <span class="c-cyan">spacemux</span> attach -t DeepCode</div>
+                <div class="code-line"><span class="c-emerald">✓</span> Restored 3 Spaces · 4 windows in <span class="c-blue">18ms</span></div>
+                <div class="code-line"><span class="c-emerald">✓</span> Exact WindowServer Z-order preserved</div>
+                <div class="code-line"><span class="c-muted">$</span> cargo test --release</div>
+                <div class="code-line"><span class="c-emerald">test result: ok.</span> 24 passed; 0 failed</div>
+              </div>
+            </div>
+
+            <!-- Mock Window 2 -->
+            <div class="mock-win win-secondary" id="win-2" data-win="2">
+              <div class="win-titlebar">
+                <span class="traffic-lights"><i></i><i></i><i></i></span>
+                <span class="win-title" id="win-2-title">Cursor — engine.rs</span>
+                <span class="z-badge" id="win-2-z">zIndex: 1</span>
+              </div>
+              <div class="win-body" id="win-2-body">
+                <div class="code-line"><span class="c-blue">pub fn</span> restore_z_order(windows: &amp;[Win]) {</div>
+                <div class="code-line">&nbsp;&nbsp;<span class="c-muted">// Parallel per-PID AX resize</span></div>
+                <div class="code-line">&nbsp;&nbsp;<span class="c-emerald">stack_bottom_to_top</span>(windows);</div>
+                <div class="code-line">}</div>
+              </div>
+            </div>
+
+            <!-- Mock Window 3 -->
+            <div class="mock-win win-tertiary" id="win-3" data-win="3">
+              <div class="win-titlebar">
+                <span class="traffic-lights"><i></i><i></i><i></i></span>
+                <span class="win-title" id="win-3-title">Safari — localhost:3000</span>
+                <span class="z-badge" id="win-3-z">zIndex: 2</span>
+              </div>
+              <div class="win-body" id="win-3-body">
+                <div class="mini-browser-bar">https://amosqiang.github.io/spacemux/</div>
+                <div class="mini-cards">
+                  <span></span><span></span><span></span>
+                </div>
+              </div>
+            </div>
+
+            <!-- Floating Dark HUD Palette Overlay -->
+            <div class="hud-palette" id="hud-palette" aria-hidden="true">
+              <div class="hud-input-row">
+                <span class="hud-icon">⌘</span>
+                <span class="hud-input-text" id="hud-input-text">Search sessions or type r &lt;reminder&gt;...</span>
+                <kbd>ESC</kbd>
+              </div>
+              <div class="hud-list" id="hud-list">
+                <button type="button" class="hud-row active" data-hud-preset="code">
+                  <span class="hud-slot">1</span>
+                  <span class="hud-row-main">
+                    <strong data-i18n="demo.presetCode">专注编程</strong>
+                    <small>Space 1–2 · Ghostty, Cursor, Safari</small>
+                  </span>
+                  <kbd>↩</kbd>
+                </button>
+                <button type="button" class="hud-row" data-hud-preset="paper">
+                  <span class="hud-slot">2</span>
+                  <span class="hud-row-main">
+                    <strong data-i18n="demo.presetPaper">论文研读</strong>
+                    <small>Space 1–3 · Preview, Obsidian, Zotero</small>
+                  </span>
+                  <kbd>⌘⌫</kbd>
+                </button>
+                <button type="button" class="hud-row" data-hud-preset="remind">
+                  <span class="hud-slot">R</span>
+                  <span class="hud-row-main">
+                    <strong data-i18n="demo.hudRemindTitle">极速提醒事项（EventKit &lt;2ms）</strong>
+                    <small data-i18n="demo.hudRemindSub">r 明天下午3点产品评审 #工作</small>
+                  </span>
+                  <kbd>⌥⌘R</kbd>
+                </button>
+              </div>
+            </div>
+
+            <!-- Native Toast Notification -->
+            <div class="stage-toast" id="stage-toast" role="status" aria-live="polite"></div>
+          </div>
+
+          <!-- Interactive 0ms Window Snap Bar -->
+          <div class="snap-bar">
+            <span class="snap-label" data-i18n="demo.snapLabel">0ms 窗口分屏试用（作用于主窗口）：</span>
+            <div class="snap-buttons">
+              <button type="button" class="snap-btn" data-snap="left"><kbd>⌥⌘←</kbd> <span data-i18n="demo.snapLeft">左半屏</span></button>
+              <button type="button" class="snap-btn" data-snap="right"><kbd>⌥⌘→</kbd> <span data-i18n="demo.snapRight">右半屏</span></button>
+              <button type="button" class="snap-btn" data-snap="third"><kbd>⌃⌘T</kbd> <span data-i18n="demo.snapThird">1/3 切换</span></button>
+              <button type="button" class="snap-btn" data-snap="two-thirds"><kbd>⌃⌘Y</kbd> <span data-i18n="demo.snapTwoThirds">2/3 切换</span></button>
+              <button type="button" class="snap-btn" data-snap="max"><kbd>⌥⌘↩</kbd> <span data-i18n="demo.snapMax">最大化</span></button>
+              <button type="button" class="snap-btn" data-snap="reset" data-i18n="demo.snapReset">复位布局</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Bento Feature Grid (6 Core Capabilities) -->
+    <section class="section" id="features">
+      <div class="container">
+        <div class="section-head">
+          <span class="section-kicker" data-i18n="features.kicker">BUILT FOR SPEED</span>
+          <h2 class="section-title" data-i18n="features.title">一个 1 MB 原生引擎，替代整套桌面效率工具链</h2>
+          <p class="section-desc" data-i18n="features.desc">告别沉重的脚本运行时与菜单栏图标堆砌，所有核心高频能力均以 Rust + 原生 macOS 框架零延迟实现。</p>
+        </div>
+
+        <div class="bento-grid">
+          <article class="bento-card glass span-2">
+            <div class="card-icon icon-blue">
+              <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="3" y="3" width="18" height="18" rx="3"/>
+                <line x1="11" y1="3" x2="11" y2="21"/>
+                <line x1="11" y1="12" x2="21" y2="12"/>
+              </svg>
+            </div>
+            <h3 data-i18n="features.f1Title">多桌面快照与 Z-Order 精准还原</h3>
+            <p data-i18n="features.f1Desc">捕获跨显示器与多 Space 的每个窗口位置、尺寸及 WindowServer 前后堆叠顺序（zIndex）。即便某个桌面重叠了 3 个最大化应用，并行按 PID 排版 + 自底向上堆叠也能确保还原后置顶顺序丝毫不差。</p>
+          </article>
+
+          <article class="bento-card glass">
+            <div class="card-icon icon-emerald">
+              <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="12" cy="12" r="3"/>
+                <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+              </svg>
+            </div>
+            <h3 data-i18n="features.f2Title">原生 4 标签设置与快捷键录制</h3>
+            <p data-i18n="features.f2Desc">内置纯中文 / 纯英文一键切换、可视化快捷键录制器、独立会话管理页与深色 HUD 面板，并支持隐藏菜单栏图标。</p>
+          </article>
+
+          <article class="bento-card glass">
+            <div class="card-icon icon-cyan">
+              <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="2" y="6" width="20" height="12" rx="2"/>
+                <path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M8 14h8"/>
+              </svg>
+            </div>
+            <h3 data-i18n="features.f3Title">左 Option + 1..6 硬件级切桌面</h3>
+            <p data-i18n="features.f3Desc">通过硬件级 CGEventTap 仅拦截左侧 Option 键瞬切桌面 1–6，右侧 Option 100% 原封不动留给符号输入或语音键。</p>
+          </article>
+
+          <article class="bento-card glass">
+            <div class="card-icon icon-blue">
+              <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>
+              </svg>
+            </div>
+            <h3 data-i18n="features.f4Title">当前桌面瞬启（⌥⌘W 访达 &amp; ⌘L 应用库）</h3>
+            <p data-i18n="features.f4Desc">在当前桌面直接唤出 ~/Downloads 访达窗口，告别 macOS 自动跳去其他桌面的烦恼；支持 ⌘L 切换应用库及无限自定义热键。</p>
+          </article>
+
+          <article class="bento-card glass">
+            <div class="card-icon icon-emerald">
+              <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="3" y="4" width="18" height="16" rx="2"/>
+                <line x1="9" y1="4" x2="9" y2="20"/>
+              </svg>
+            </div>
+            <h3 data-i18n="features.f5Title">内置 0ms 窗口分屏引擎</h3>
+            <p data-i18n="features.f5Desc">上下左右半屏、最大化、⌃⌘T（1/3）与 ⌃⌘Y（2/3）循环切换以及跨显示器穿梭，无需再常驻 Rectangle 或 Magnet。</p>
+          </article>
+
+          <article class="bento-card glass span-2">
+            <div class="card-icon icon-cyan">
+              <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/>
+                <path d="M13.73 21a2 2 0 0 1-3.46 0"/>
+              </svg>
+            </div>
+            <h3 data-i18n="features.f6Title">&lt; 2ms 原生 EventKit 极速提醒</h3>
+            <p data-i18n="features.f6Desc">按下 ⌥⌘R 或在面板输入 <code>r 明天下午3点开会 #工作</code> / <code>r 30分钟后关火</code>，通过 EKEventStore 直接写入 Apple 提醒事项并自动设定闹钟——全程无需弹出笨重的 Reminders.app。</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- Footprint Comparison + CLI & AI-Native Terminal -->
+    <section class="section" id="cli">
+      <div class="container">
+        <div class="section-head">
+          <span class="section-kicker" data-i18n="cli.kicker">ULTRA-LIGHTWEIGHT &amp; AI-NATIVE</span>
+          <h2 class="section-title" data-i18n="cli.title">极致克制的资源占用，原生拥抱 CLI 与 AI 编程助手</h2>
+          <p class="section-desc" data-i18n="cli.desc">既可以像 tmux 一样在终端编排桌面，也能用一句自然语言让 Claude Code、Antigravity 或 Cursor 精准修改配置。</p>
+        </div>
+
+        <div class="split-grid">
+          <!-- Footprint Comparison Card -->
+          <div class="compare-card glass">
+            <h3 class="card-heading" data-i18n="cli.compareTitle">资源占用直观对比</h3>
+
+            <div class="compare-item">
+              <div class="compare-meta">
+                <span class="compare-name highlight">Spacemux (Rust + AppKit)</span>
+                <span class="compare-val highlight">~9 MB RAM · ~1 MB</span>
+              </div>
+              <div class="bar-track">
+                <div class="bar-fill bar-spacemux" style="width: 4%"></div>
+              </div>
+              <p class="compare-note" data-i18n="cli.spacemuxNote">单二进制，0–1 个菜单栏图标，涵盖快照 + 分屏 + 切桌面 + 极速提醒</p>
+            </div>
+
+            <div class="compare-item">
+              <div class="compare-meta">
+                <span class="compare-name" data-i18n="cli.legacyName">传统三件套（Hammerspoon + Rectangle + Alfred）</span>
+                <span class="compare-val">300–600 MB RAM</span>
+              </div>
+              <div class="bar-track">
+                <div class="bar-fill bar-legacy" style="width: 92%"></div>
+              </div>
+              <p class="compare-note" data-i18n="cli.legacyNote">3 个常驻进程与菜单栏图标，多份脚本/偏好设置分散维护</p>
+            </div>
+
+            <div class="compare-badges">
+              <span class="mini-pill" data-i18n="cli.badge1">零 Electron / 零 Lua 运行时</span>
+              <span class="mini-pill" data-i18n="cli.badge2">Universal (M 芯片 + Intel)</span>
+              <span class="mini-pill" data-i18n="cli.badge3">MIT 开源免费</span>
+            </div>
+          </div>
+
+          <!-- Interactive Dual-Tab Terminal -->
+          <div class="terminal-card glass">
+            <div class="terminal-header">
+              <span class="traffic-lights"><i></i><i></i><i></i></span>
+              <div class="term-tabs" role="tablist">
+                <button type="button" class="term-tab active" data-term-tab="tmux">tmux CLI</button>
+                <button type="button" class="term-tab" data-term-tab="ai">spacemux ai</button>
+              </div>
+            </div>
+
+            <div class="terminal-body" id="term-tmux">
+<pre><code><span class="c-muted"># tmux-style desktop session management</span>
+<span class="c-cyan">spacemux</span> ls                            <span class="c-muted"># List saved sessions</span>
+<span class="c-cyan">spacemux</span> new -s Focus                  <span class="c-muted"># Save / overwrite multi-Space snapshot</span>
+<span class="c-cyan">spacemux</span> attach -t Focus               <span class="c-muted"># Restore layout + Z-order in ms</span>
+<span class="c-cyan">spacemux</span> kill-session -t Focus         <span class="c-muted"># Delete a saved session</span>
+
+<span class="c-muted"># Quick Apple Reminders &amp; live diagnostics</span>
+<span class="c-cyan">spacemux</span> remind <span class="c-emerald">"明天下午3点开会 #工作"</span>
+<span class="c-cyan">spacemux</span> capture-preview               <span class="c-muted"># Inspect live Spaces &amp; Z-order</span>
+<span class="c-cyan">spacemux</span> doctor                        <span class="c-muted"># Verify Accessibility &amp; EventKit</span></code></pre>
+            </div>
+
+            <div class="terminal-body" id="term-ai" hidden>
+              <div class="ai-prompt-bubble">
+                <span class="ai-label" data-i18n="cli.aiPromptLabel">对任意 AI 助手说一句话（无需复杂 MCP）：</span>
+                <p data-i18n="cli.aiPromptText">“先运行 spacemux ai，然后帮我把 ⌥⌘T 绑定为打开 Ghostty，切换会话时保留微信不退出，并热重载 Spacemux。”</p>
+              </div>
+<pre><code><span class="c-muted">$</span> <span class="c-cyan">spacemux ai</span>
+<span class="c-emerald">Config Path:</span> ~/.config/spacemux/config.toml
+<span class="c-emerald">Schema:</span>      Full TOML keys + valid Carbon keycodes
+<span class="c-emerald">Live Apps:</span>   com.mitchellh.ghostty, com.tencent.xinWeChat, ...
+
+<span class="c-muted">$</span> <span class="c-cyan">spacemux reload</span>
+<span class="c-emerald">✓</span> Hotkeys &amp; config applied live with zero restart.</code></pre>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Default Shortcuts Table -->
+    <section class="section" id="shortcuts">
+      <div class="container">
+        <div class="section-head">
+          <span class="section-kicker" data-i18n="shortcuts.kicker">KEYBOARD-FIRST</span>
+          <h2 class="section-title" data-i18n="shortcuts.title">开箱即用的默认快捷键（设置面板全可自定义）</h2>
+        </div>
+
+        <div class="table-wrap glass">
+          <table class="shortcut-table">
+            <thead>
+              <tr>
+                <th data-i18n="shortcuts.colKey">快捷键</th>
+                <th data-i18n="shortcuts.colAction">功能说明</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><kbd>⌃</kbd><kbd>⌥</kbd><kbd>⌘</kbd><kbd>W</kbd></td>
+                <td data-i18n="shortcuts.s1">呼出高对比度会话与命令面板（选中后 <kbd>⌘⌫</kbd> 直接删除会话）</td>
+              </tr>
+              <tr>
+                <td><kbd>⌃</kbd><kbd>⌥</kbd><kbd>⌘</kbd><kbd>S</kbd></td>
+                <td data-i18n="shortcuts.s2">预览并保存 / 覆盖当前多桌面工作区快照</td>
+              </tr>
+              <tr>
+                <td><kbd>⌃</kbd><kbd>⌥</kbd><kbd>⌘</kbd><kbd>D</kbd></td>
+                <td data-i18n="shortcuts.s3">呼出专用删除会话面板</td>
+              </tr>
+              <tr>
+                <td><kbd>⌃</kbd><kbd>⌥</kbd><kbd>⌘</kbd><kbd>1</kbd>–<kbd>9</kbd></td>
+                <td data-i18n="shortcuts.s4">毫秒级一键切换至 1–9 号工作区槽位</td>
+              </tr>
+              <tr>
+                <td><kbd>⌥</kbd><kbd>⌘</kbd><kbd>R</kbd></td>
+                <td data-i18n="shortcuts.s5">呼出 EventKit 极速提醒输入框（&lt;2ms 直写 Apple 提醒事项）</td>
+              </tr>
+              <tr>
+                <td><kbd>⌥</kbd><kbd>⌘</kbd><kbd>W</kbd></td>
+                <td data-i18n="shortcuts.s6">在当前桌面直接打开 / 聚焦访达（~/Downloads），绝不跨桌面跳转</td>
+              </tr>
+              <tr>
+                <td><kbd>⌘</kbd><kbd>L</kbd></td>
+                <td data-i18n="shortcuts.s7">一键开关 macOS 原生应用库（Apps.app / Launchpad）</td>
+              </tr>
+              <tr>
+                <td><kbd>Left ⌥</kbd> + <kbd>1</kbd>–<kbd>6</kbd></td>
+                <td data-i18n="shortcuts.s8">硬件级瞬切桌面 1–6（右侧 Option 键完全不受影响）</td>
+              </tr>
+              <tr>
+                <td><kbd>⌥</kbd><kbd>⌘</kbd><kbd>←</kbd>/<kbd>→</kbd>/<kbd>↑</kbd>/<kbd>↓</kbd>/<kbd>↩</kbd></td>
+                <td data-i18n="shortcuts.s9">0ms 四向半屏与最大化分屏（支持多显示器连续跨屏）</td>
+              </tr>
+              <tr>
+                <td><kbd>⌃</kbd><kbd>⌘</kbd><kbd>T</kbd> / <kbd>Y</kbd></td>
+                <td data-i18n="shortcuts.s10">1/3 与 2/3 窗口宽度循环切换</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- Bottom CTA Banner -->
+    <section class="section">
+      <div class="container">
+        <div class="bottom-cta glass">
+          <img src="./assets/icon-512.png" alt="Spacemux" width="64" height="64" class="bottom-cta-icon" />
+          <h2 data-i18n="cta.title">10 秒上手，把多桌面秩序交还给肌肉记忆</h2>
+          <p data-i18n="cta.desc">免费开源，支持 macOS 13 Ventura 及以上版本（Apple Silicon &amp; Intel Universal）。</p>
+          <div class="cta-buttons">
+            <button type="button" class="btn-primary" data-copy-text="brew install --cask Amosqiang/tap/spacemux" data-i18n="cta.copyBrew">复制 Homebrew 安装命令</button>
+            <a class="btn-secondary" id="bottom-dmg-btn" href="https://github.com/Amosqiang/spacemux/releases/download/v0.4.0/Spacemux-v0.4.0-universal.dmg" data-i18n="cta.downloadDmg">下载最新 .dmg</a>
+            <a class="btn-secondary" href="https://github.com/Amosqiang/spacemux" target="_blank" rel="noopener noreferrer" data-i18n="cta.star">前往 GitHub Star</a>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="container footer-inner">
+      <div class="footer-left">
+        <img src="./assets/icon-512.png" alt="" width="20" height="20" />
+        <span>MIT License © 2026 <a href="https://github.com/Amosqiang" target="_blank" rel="noopener noreferrer">Amosqiang</a></span>
+      </div>
+      <div class="footer-links">
+        <a href="https://github.com/Amosqiang/spacemux" target="_blank" rel="noopener noreferrer">GitHub</a>
+        <a href="https://github.com/Amosqiang/spacemux/releases/latest" target="_blank" rel="noopener noreferrer">Releases</a>
+        <a href="https://github.com/Amosqiang/spacemux/issues" target="_blank" rel="noopener noreferrer">Issues</a>
+        <a href="https://github.com/Amosqiang/homebrew-tap" target="_blank" rel="noopener noreferrer">Homebrew Tap</a>
+      </div>
+    </div>
+  </footer>
+
+  <div class="global-toast" id="global-toast" role="status" aria-live="polite"></div>
+
+  <script src="./app.js"></script>
+</body>
+</html>

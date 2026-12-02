@@ -6,7 +6,7 @@ authors = ["Amosqiang"]
 description = "tmux for macOS Desktops — ultra-fast native multi-Space session snapshots, Z-order restore, window snapping, quick launch, and EventKit reminders."
 license = "MIT"
 repository = "https://github.com/Amosqiang/spacemux"
-homepage = "https://github.com/Amosqiang/spacemux"
+homepage = "https://amosqiang.github.io/spacemux/"
 keywords = ["macos", "window-manager", "spaces", "tmux", "productivity"]
 categories = ["os::macos-apis", "command-line-utilities", "gui"]
 
