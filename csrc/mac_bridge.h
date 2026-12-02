@@ -143,6 +143,7 @@ uint64_t ss_focused_space_id(void);
 
 int32_t ss_move_window_to_space(uint32_t win_id, uint64_t space_id, int32_t timeout_ms);
 int32_t ss_focus_space(uint64_t space_id, int32_t space_index_1based, int32_t timeout_ms);
+int32_t ss_focus_space_with_hint_pid(uint64_t space_id, int32_t space_index_1based, int32_t hint_pid, int32_t timeout_ms);
 int32_t ss_trigger_native_space_shortcut(int32_t space_index_1based);
 
 int32_t ss_get_focused_window(CFocusedWindowInfo *out);
@@ -153,6 +154,8 @@ int32_t ss_close_window(int32_t pid, uint32_t win_id);
 int32_t ss_close_all_finder_windows(void);
 
 int32_t ss_launch_or_unhide_app(const char *bundle_id, const char *app_path);
+int32_t ss_reopen_running_app(const char *bundle_id, const char *app_path);
+int32_t ss_unminimize_windows_for_pid(int32_t pid, int32_t max_count);
 void ss_send_cmd_n_to_pid(int32_t pid);
 void ss_hide_or_quit_app(int32_t pid, int32_t quit);
 int32_t ss_trigger_quick_launch(const char *target);

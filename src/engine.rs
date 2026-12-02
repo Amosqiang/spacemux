@@ -400,20 +400,37 @@ pub fn restore_snapshot(layout: &LayoutSnapshot, cfg: &Config, config_dir: &Path
             .filter(|w| w.pid == pid && is_valid_app_window_rect(w.rect))
             .collect();
 
-        if cur_wins.is_empty() {
-            let deadline = Instant::now() + Duration::from_millis(1600);
+        // Step 1a: Unminimize any Dock-minimized windows BEFORE considering Cmd+N
+        if cur_wins.len() < rows.len() {
+            let need = (rows.len() - cur_wins.len()) as i32;
+            let unmin = unsafe { ss_unminimize_windows_for_pid(pid, need) };
+            if unmin > 0 {
+                cur_wins = read_live_windows()
+                    .into_iter()
+                    .filter(|w| w.pid == pid && is_valid_app_window_rect(w.rect))
+                    .collect();
+            }
+        }
+
+        // Step 1b: If app is running with 0 visible windows (e.g. closed via Cmd+W or custom-minimized),
+        // trigger native Dock reopen (kAEReopenApplication) and wait for its window to appear
+        if cur_wins.is_empty() && !rows.is_empty() {
+            unsafe { ss_reopen_running_app(c_bid.as_ptr(), c_path.as_ptr()) };
+            let deadline = Instant::now() + Duration::from_millis(1200);
             while Instant::now() < deadline {
-                thread::sleep(Duration::from_millis(80));
+                thread::sleep(Duration::from_millis(60));
                 cur_wins = read_live_windows()
                     .into_iter()
                     .filter(|w| w.pid == pid && is_valid_app_window_rect(w.rect))
                     .collect();
                 if !cur_wins.is_empty() {
+                    thread::sleep(Duration::from_millis(45));
                     break;
                 }
             }
         }
 
+        // Step 1c: Only send Cmd+N if we still need additional windows (e.g. multi-window browser)
         let missing = rows.len().saturating_sub(cur_wins.len());
         for _ in 0..missing {
             unsafe { ss_send_cmd_n_to_pid(pid) };
@@ -643,9 +660,25 @@ pub fn restore_snapshot(layout: &LayoutSnapshot, cfg: &Config, config_dir: &Path
         }
     }
 
-    // Phase 5: Land on active Space & replay deterministic back-to-front Z-order stack
+    // Phase 5: Land on saved active Space (prefer direct Dock auto-swoosh via an exclusive app on landing_sid)
+    // & replay deterministic back-to-front Z-order stack
+    let off_landing_pids: HashSet<i32> = placed_list
+        .iter()
+        .filter(|pw| pw.target_sid != landing_sid)
+        .map(|pw| pw.pid)
+        .collect();
+    let hint_pid = by_space
+        .get(&landing_sid)
+        .and_then(|wins| {
+            wins.iter()
+                .rev()
+                .find(|w| !off_landing_pids.contains(&w.pid))
+                .map(|w| w.pid)
+        })
+        .unwrap_or(0);
+
     if landing_sid != 0 {
-        unsafe { ss_focus_space(landing_sid, landing_idx as i32, 900) };
+        unsafe { ss_focus_space_with_hint_pid(landing_sid, landing_idx as i32, hint_pid, 1200) };
     }
     if let Some(landing_wins) = by_space.get(&landing_sid) {
         for w in landing_wins.iter() {
@@ -657,7 +690,7 @@ pub fn restore_snapshot(layout: &LayoutSnapshot, cfg: &Config, config_dir: &Path
         // Final re-assertion on z=0 topmost window defeats delayed async Electron activation IPC
         if landing_wins.len() > 1 {
             if let Some(top) = landing_wins.last() {
-                thread::sleep(Duration::from_millis(40));
+                thread::sleep(Duration::from_millis(45));
                 unsafe { ss_focus_window(top.pid, top.win_id) };
             }
         }

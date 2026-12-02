@@ -580,7 +580,18 @@ extern "C" fn on_left_opt(space_idx: c_int) {
         let displays = read_live_displays();
         if let Some(d) = displays.first() {
             if let Some(&sid) = d.space_ids.get((space_idx - 1) as usize) {
-                unsafe { ss_focus_space(sid, space_idx, 500) };
+                let wins = read_live_windows();
+                let other_pids: std::collections::HashSet<i32> = wins
+                    .iter()
+                    .filter(|w| w.space_id != sid)
+                    .map(|w| w.pid)
+                    .collect();
+                let hint_pid = wins
+                    .iter()
+                    .find(|w| w.space_id == sid && !other_pids.contains(&w.pid))
+                    .map(|w| w.pid)
+                    .unwrap_or(0);
+                unsafe { ss_focus_space_with_hint_pid(sid, space_idx, hint_pid, 650) };
             }
         }
     }

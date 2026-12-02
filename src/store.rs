@@ -338,8 +338,14 @@ pub fn summarize_snapshot_i18n(snap: &LayoutSnapshot, one_line: bool, is_zh: boo
     }
 
     let multi_mon = distinct_displays.len() > 1;
+    let multi_space = groups.len() > 1;
+    let active_key = (
+        snap.active_space.display_index.max(1),
+        snap.active_space.space_index.max(1),
+    );
     let mut parts_per_space = Vec::new();
     for ((di, si), (order, counts)) in groups {
+        let is_active = multi_space && (di, si) == active_key;
         let has_stack = order.len() > 1;
         let apps: Vec<String> = order
             .into_iter()
@@ -362,21 +368,30 @@ pub fn summarize_snapshot_i18n(snap: &LayoutSnapshot, one_line: bool, is_zh: boo
                 }
             })
             .collect();
-        let stack_hint = if !one_line && has_stack {
-            if is_zh { "（顶→底）" } else { " (Top→Bottom)" }
+        let star = if is_active { "\u{2605} " } else { "" };
+        let stack_hint = if !one_line {
+            match (is_active, has_stack, is_zh) {
+                (true, true, true) => "（恢复后停留 · 顶→底）",
+                (true, false, true) => "（恢复后停留）",
+                (false, true, true) => "（顶→底）",
+                (true, true, false) => " (Landing · Top→Bottom)",
+                (true, false, false) => " (Landing)",
+                (false, true, false) => " (Top→Bottom)",
+                _ => "",
+            }
         } else {
             ""
         };
         let prefix = if multi_mon {
             if is_zh {
-                format!("显示器 {} · 桌面 {}{}: ", di, si, stack_hint)
+                format!("{}显示器 {} · 桌面 {}{}: ", star, di, si, stack_hint)
             } else {
-                format!("Display {} · Space {}{}: ", di, si, stack_hint)
+                format!("{}Display {} · Space {}{}: ", star, di, si, stack_hint)
             }
         } else if is_zh {
-            format!("桌面 {}{}: ", si, stack_hint)
+            format!("{}桌面 {}{}: ", star, si, stack_hint)
         } else {
-            format!("Space {}{}: ", si, stack_hint)
+            format!("{}Space {}{}: ", star, si, stack_hint)
         };
         parts_per_space.push(format!("{}{}", prefix, apps.join(" \u{203a} ")));
     }
@@ -476,5 +491,37 @@ mod tests {
             multi,
             "桌面 3（顶→底）: [顶] Antigravity \u{203a} TRAE CN \u{203a} Gemini"
         );
+    }
+
+    #[test]
+    fn summarize_snapshot_marks_active_landing_space_with_star() {
+        let mk = |app: &str, sp: usize, z: usize| WindowEntry {
+            name: app.into(),
+            app_name: app.into(),
+            bundle_id: format!("test.{}", app),
+            path: None,
+            title: String::new(),
+            display_index: 1,
+            space_index: sp,
+            z_index: z,
+            fullscreen: false,
+            frame: Rect::default(),
+        };
+        let snap = LayoutSnapshot {
+            name: "Base".into(),
+            slot: Some(1),
+            monitor_count: 1,
+            displays: vec![],
+            windows: vec![mk("WeChat", 1, 0), mk("Antigravity", 3, 0), mk("TRAE CN", 3, 1)],
+            active_space: ActiveSpaceRef {
+                display_index: 1,
+                space_index: 3,
+            },
+            saved_at: String::new(),
+        };
+        let one = summarize_snapshot_i18n(&snap, true, true);
+        assert!(one.contains("\u{2605} 桌面 3: Antigravity \u{203a} TRAE CN"));
+        let multi = summarize_snapshot_i18n(&snap, false, true);
+        assert!(multi.contains("\u{2605} 桌面 3（恢复后停留 · 顶→底）: [顶] Antigravity \u{203a} TRAE CN"));
     }
 }

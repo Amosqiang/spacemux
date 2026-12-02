@@ -175,7 +175,9 @@ extern "C" {
     pub fn ss_focused_space_id() -> c_ulonglong;
 
     pub fn ss_move_window_to_space(win_id: c_uint, space_id: c_ulonglong, timeout_ms: c_int) -> c_int;
+    #[allow(dead_code)]
     pub fn ss_focus_space(space_id: c_ulonglong, space_index_1based: c_int, timeout_ms: c_int) -> c_int;
+    pub fn ss_focus_space_with_hint_pid(space_id: c_ulonglong, space_index_1based: c_int, hint_pid: c_int, timeout_ms: c_int) -> c_int;
     pub fn ss_trigger_native_space_shortcut(space_index_1based: c_int) -> c_int;
 
     pub fn ss_get_focused_window(out: *mut CFocusedWindowInfo) -> c_int;
@@ -186,6 +188,8 @@ extern "C" {
     pub fn ss_close_all_finder_windows() -> c_int;
 
     pub fn ss_launch_or_unhide_app(bundle_id: *const c_char, app_path: *const c_char) -> c_int;
+    pub fn ss_reopen_running_app(bundle_id: *const c_char, app_path: *const c_char) -> c_int;
+    pub fn ss_unminimize_windows_for_pid(pid: c_int, max_count: c_int) -> c_int;
     pub fn ss_send_cmd_n_to_pid(pid: c_int);
     pub fn ss_hide_or_quit_app(pid: c_int, quit: c_int);
     pub fn ss_trigger_quick_launch(target: *const c_char) -> c_int;

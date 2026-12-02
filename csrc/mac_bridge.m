@@ -629,7 +629,14 @@ static AXUIElementRef find_ax_by_identifier(AXUIElementRef root, NSString *ident
     return NULL;
 }
 
-int32_t ss_focus_space(uint64_t space_id, int32_t space_index_1based, int32_t timeout_ms) {
+static void pump_runloop_ms(double ms) {
+    uint64_t t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    while ((clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0) / 1e6 < ms) {
+        CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.015, true);
+    }
+}
+
+int32_t ss_focus_space_with_hint_pid(uint64_t space_id, int32_t space_index_1based, int32_t hint_pid, int32_t timeout_ms) {
     @autoreleasepool {
         int cid = get_cid();
         CFStringRef disp_uuid = SLSCopyManagedDisplayForSpace(cid, space_id);
@@ -649,13 +656,40 @@ int32_t ss_focus_space(uint64_t space_id, int32_t space_index_1based, int32_t ti
                     CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.01, true);
                 }
                 if (SLSManagedDisplayGetCurrentSpace(cid, disp_uuid) == space_id) {
+                    pump_runloop_ms(80.0);
                     CFRelease(disp_uuid);
                     return 1;
                 }
             }
         }
 
-        // Fast path 2: Mission Control AX Spaces bar press (works on macOS 14..27 including WindowManager)
+        // Fast path 2: Direct native Dock auto-swoosh via an app living exclusively on target space_id
+        // (Zero Mission Control overview flash, works even when Desktop 1..4 shortcuts are disabled!)
+        if (hint_pid > 0) {
+            NSRunningApplication *hintApp = [NSRunningApplication runningApplicationWithProcessIdentifier:hint_pid];
+            if (hintApp && hintApp.bundleURL) {
+                NSWorkspaceOpenConfiguration *conf = [NSWorkspaceOpenConfiguration configuration];
+                conf.activates = YES;
+                [[NSWorkspace sharedWorkspace] openApplicationAtURL:hintApp.bundleURL
+                                                      configuration:conf
+                                                  completionHandler:nil];
+                [hintApp activateWithOptions:NSApplicationActivateIgnoringOtherApps];
+
+                uint64_t t_sw = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+                while (SLSManagedDisplayGetCurrentSpace(cid, disp_uuid) != space_id) {
+                    if ((clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t_sw) / 1e6 > 650.0) break;
+                    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.015, true);
+                }
+                if (SLSManagedDisplayGetCurrentSpace(cid, disp_uuid) == space_id) {
+                    // Let macOS Space slide animation settle before replaying Z-order focus
+                    pump_runloop_ms(140.0);
+                    CFRelease(disp_uuid);
+                    return 1;
+                }
+            }
+        }
+
+        // Fast path 3: Mission Control AX Spaces bar press (works for empty Spaces or if auto-swoosh is off)
         CoreDockSendNotification(CFSTR("com.apple.expose.awake"), NULL);
         NSArray<NSString *> *mc_bundles = @[@"com.apple.WindowManager", @"com.apple.dock"];
         AXUIElementRef spaces_list = NULL;
@@ -687,16 +721,23 @@ int32_t ss_focus_space(uint64_t space_id, int32_t space_index_1based, int32_t ti
         }
 
         uint64_t t1 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
-        double limit = timeout_ms > 0 ? (double)timeout_ms : 800.0;
+        double limit = timeout_ms > 0 ? (double)timeout_ms : 1100.0;
         while (SLSManagedDisplayGetCurrentSpace(cid, disp_uuid) != space_id) {
             if ((clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t1) / 1e6 >= limit) break;
             CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.015, true);
         }
 
         BOOL ok = (SLSManagedDisplayGetCurrentSpace(cid, disp_uuid) == space_id);
+        if (ok) {
+            pump_runloop_ms(120.0);
+        }
         CFRelease(disp_uuid);
         return ok ? 1 : 0;
     }
+}
+
+int32_t ss_focus_space(uint64_t space_id, int32_t space_index_1based, int32_t timeout_ms) {
+    return ss_focus_space_with_hint_pid(space_id, space_index_1based, 0, timeout_ms);
 }
 
 // ============================================================================
@@ -977,6 +1018,106 @@ int32_t ss_launch_or_unhide_app(const char *bundle_id, const char *app_path) {
             CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.03, true);
         }
         return launched_pid;
+    }
+}
+
+int32_t ss_reopen_running_app(const char *bundle_id, const char *app_path) {
+    @autoreleasepool {
+        NSString *bid = bundle_id ? [NSString stringWithUTF8String:bundle_id] : @"";
+        NSString *path = app_path ? [NSString stringWithUTF8String:app_path] : @"";
+        NSURL *target_url = nil;
+        if (bid.length > 0) {
+            target_url = [[NSWorkspace sharedWorkspace] URLForApplicationWithBundleIdentifier:bid];
+        }
+        if (!target_url && path.length > 0 && [[NSFileManager defaultManager] fileExistsAtPath:path]) {
+            target_url = [NSURL fileURLWithPath:path];
+        }
+        if (!target_url) return 0;
+
+        dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+        __block BOOL ok = NO;
+        NSWorkspaceOpenConfiguration *conf = [NSWorkspaceOpenConfiguration configuration];
+        conf.activates = YES;
+        [[NSWorkspace sharedWorkspace] openApplicationAtURL:target_url
+                                              configuration:conf
+                                          completionHandler:^(NSRunningApplication *app, NSError *error) {
+            if (app && !error) ok = YES;
+            dispatch_semaphore_signal(sem);
+        }];
+
+        uint64_t t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+        while (dispatch_semaphore_wait(sem, DISPATCH_TIME_NOW) != 0) {
+            if ((clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0) / 1e6 > 1200.0) break;
+            CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, true);
+        }
+        return ok ? 1 : 0;
+    }
+}
+
+int32_t ss_unminimize_windows_for_pid(int32_t pid, int32_t max_count) {
+    if (pid <= 0 || max_count <= 0 || !AXIsProcessTrusted()) return 0;
+    @autoreleasepool {
+        AXUIElementRef ax_app = AXUIElementCreateApplication(pid);
+        if (!ax_app) return 0;
+        AXUIElementSetMessagingTimeout(ax_app, 0.25f);
+
+        CFTypeRef wins_ref = NULL;
+        if (AXUIElementCopyAttributeValue(ax_app, kAXWindowsAttribute, &wins_ref) != kAXErrorSuccess || !wins_ref) {
+            CFRelease(ax_app);
+            return 0;
+        }
+        NSArray *wins = CFBridgingRelease(wins_ref);
+        NSMutableArray *restored_ax = [NSMutableArray array];
+        NSMutableArray<NSNumber *> *restored_wids = [NSMutableArray array];
+
+        for (id item in wins) {
+            if ((int32_t)restored_ax.count >= max_count) break;
+            AXUIElementRef w = (__bridge AXUIElementRef)item;
+            CFTypeRef min_ref = NULL;
+            BOOL is_min = NO;
+            if (AXUIElementCopyAttributeValue(w, kAXMinimizedAttribute, &min_ref) == kAXErrorSuccess && min_ref) {
+                if (CFGetTypeID(min_ref) == CFBooleanGetTypeID() && CFBooleanGetValue((CFBooleanRef)min_ref)) {
+                    is_min = YES;
+                }
+                CFRelease(min_ref);
+            }
+            if (!is_min) continue;
+
+            CGWindowID wid = 0;
+            _AXUIElementGetWindow(w, &wid);
+            AXUIElementSetAttributeValue(w, kAXMinimizedAttribute, kCFBooleanFalse);
+            [restored_ax addObject:item];
+            [restored_wids addObject:@(wid)];
+        }
+        CFRelease(ax_app);
+
+        if (restored_ax.count == 0) return 0;
+
+        // Wait for macOS Dock unminimize animation to finish and re-attach windows to a Space
+        uint64_t t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+        while ((clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0) / 1e6 < 750.0) {
+            BOOL all_ready = YES;
+            for (NSUInteger i = 0; i < restored_ax.count; i++) {
+                AXUIElementRef w = (__bridge AXUIElementRef)restored_ax[i];
+                CFTypeRef min_ref = NULL;
+                BOOL still_min = NO;
+                if (AXUIElementCopyAttributeValue(w, kAXMinimizedAttribute, &min_ref) == kAXErrorSuccess && min_ref) {
+                    if (CFGetTypeID(min_ref) == CFBooleanGetTypeID() && CFBooleanGetValue((CFBooleanRef)min_ref)) {
+                        still_min = YES;
+                    }
+                    CFRelease(min_ref);
+                }
+                uint32_t wid = [restored_wids[i] unsignedIntValue];
+                if (still_min || (wid != 0 && primary_space_for_window(wid) == 0)) {
+                    all_ready = NO;
+                    break;
+                }
+            }
+            if (all_ready) break;
+            CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, true);
+        }
+        pump_runloop_ms(45.0);
+        return (int32_t)restored_ax.count;
     }
 }
 
