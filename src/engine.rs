@@ -184,6 +184,10 @@ fn display_index_for_point(x: f64, y: f64, displays: &[LiveDisplay]) -> usize {
     1
 }
 
+fn is_valid_app_window_rect(r: Rect) -> bool {
+    r.w >= 220.0 && r.h >= 150.0 && !(r.w < 320.0 && r.h < 420.0)
+}
+
 pub fn capture_snapshot(cfg: &Config) -> Result<LayoutSnapshot, String> {
     let displays = read_live_displays();
     if displays.is_empty() {
@@ -224,7 +228,7 @@ pub fn capture_snapshot(cfg: &Config) -> Result<LayoutSnapshot, String> {
         if bid.is_empty() || bid == FINDER_BUNDLE || skip_set.contains(bid) || ignore_set.contains(bid) {
             continue;
         }
-        let is_tiny_ghost = w.rect.w < 320.0 && w.rect.h < 420.0;
+        let is_tiny_ghost = !is_valid_app_window_rect(w.rect);
         let is_current_ghost = w.space_id != 0
             && current_spaces.contains(&w.space_id)
             && !w.is_ax_standard_on_current;
@@ -393,7 +397,7 @@ pub fn restore_snapshot(layout: &LayoutSnapshot, cfg: &Config, config_dir: &Path
         }
         let mut cur_wins: Vec<LiveWindow> = read_live_windows()
             .into_iter()
-            .filter(|w| w.pid == pid && !(w.rect.w < 320.0 && w.rect.h < 420.0))
+            .filter(|w| w.pid == pid && is_valid_app_window_rect(w.rect))
             .collect();
 
         if cur_wins.is_empty() {
@@ -402,7 +406,7 @@ pub fn restore_snapshot(layout: &LayoutSnapshot, cfg: &Config, config_dir: &Path
                 thread::sleep(Duration::from_millis(80));
                 cur_wins = read_live_windows()
                     .into_iter()
-                    .filter(|w| w.pid == pid && !(w.rect.w < 320.0 && w.rect.h < 420.0))
+                    .filter(|w| w.pid == pid && is_valid_app_window_rect(w.rect))
                     .collect();
                 if !cur_wins.is_empty() {
                     break;
@@ -439,7 +443,7 @@ pub fn restore_snapshot(layout: &LayoutSnapshot, cfg: &Config, config_dir: &Path
     // Phase 2: Pull off-Space target windows onto their display's visible Space
     let target_pids: HashSet<i32> = pids_by_group.iter().map(|(pid, _)| *pid).collect();
     for w in &all_wins {
-        if target_pids.contains(&w.pid) && !(w.rect.w < 320.0 && w.rect.h < 420.0) {
+        if target_pids.contains(&w.pid) && is_valid_app_window_rect(w.rect) {
             if let Some(&vis_sid) = space_to_visible.get(&w.space_id) {
                 if vis_sid != 0 && w.space_id != vis_sid {
                     unsafe { ss_move_window_to_space(w.win_id, vis_sid, 450) };
@@ -459,7 +463,7 @@ pub fn restore_snapshot(layout: &LayoutSnapshot, cfg: &Config, config_dir: &Path
             let pid = *pid;
             let app_wins: Vec<LiveWindow> = pulled_wins
                 .iter()
-                .filter(|w| w.pid == pid && !(w.rect.w < 320.0 && w.rect.h < 420.0))
+                .filter(|w| w.pid == pid && is_valid_app_window_rect(w.rect))
                 .cloned()
                 .collect();
             let td_ref = &target_displays;
@@ -588,13 +592,22 @@ pub fn restore_snapshot(layout: &LayoutSnapshot, cfg: &Config, config_dir: &Path
         if let Some(wins) = by_space.get_mut(&sid) {
             // Sort back-to-front (highest z_rank bottom window first, z_index=0 topmost window LAST)
             wins.sort_by(|a, b| b.z_rank.cmp(&a.z_rank));
-            for w in wins.iter() {
-                unsafe { ss_focus_window(w.pid, w.win_id) };
-                if wins.len() > 1 {
-                    thread::sleep(Duration::from_millis(10));
+            if sid == landing_sid {
+                // Only dispatch off-Space windows onto landing_sid here; Phase 5 performs final Z-order stack after landing
+                for w in wins.iter() {
+                    if w.target_sid != 0 && w.target_sid != w.vis_sid {
+                        unsafe { ss_move_window_to_space(w.win_id, w.target_sid, 600) };
+                    }
                 }
-                if w.target_sid != 0 && w.target_sid != w.vis_sid {
-                    unsafe { ss_move_window_to_space(w.win_id, w.target_sid, 600) };
+            } else {
+                for w in wins.iter() {
+                    unsafe { ss_focus_window(w.pid, w.win_id) };
+                    if wins.len() > 1 {
+                        thread::sleep(Duration::from_millis(28));
+                    }
+                    if w.target_sid != 0 && w.target_sid != w.vis_sid {
+                        unsafe { ss_move_window_to_space(w.win_id, w.target_sid, 600) };
+                    }
                 }
             }
         }
@@ -630,7 +643,7 @@ pub fn restore_snapshot(layout: &LayoutSnapshot, cfg: &Config, config_dir: &Path
         }
     }
 
-    // Phase 5: Land on active Space & replay back-to-front Z-order stack on landing Space
+    // Phase 5: Land on active Space & replay deterministic back-to-front Z-order stack
     if landing_sid != 0 {
         unsafe { ss_focus_space(landing_sid, landing_idx as i32, 900) };
     }
@@ -638,7 +651,14 @@ pub fn restore_snapshot(layout: &LayoutSnapshot, cfg: &Config, config_dir: &Path
         for w in landing_wins.iter() {
             unsafe { ss_focus_window(w.pid, w.win_id) };
             if landing_wins.len() > 1 {
-                thread::sleep(Duration::from_millis(8));
+                thread::sleep(Duration::from_millis(32));
+            }
+        }
+        // Final re-assertion on z=0 topmost window defeats delayed async Electron activation IPC
+        if landing_wins.len() > 1 {
+            if let Some(top) = landing_wins.last() {
+                thread::sleep(Duration::from_millis(40));
+                unsafe { ss_focus_window(top.pid, top.win_id) };
             }
         }
     }

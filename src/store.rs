@@ -305,13 +305,23 @@ pub fn summarize_snapshot(snap: &LayoutSnapshot, one_line: bool) -> String {
 }
 
 pub fn summarize_snapshot_i18n(snap: &LayoutSnapshot, one_line: bool, is_zh: bool) -> String {
-    let multi_mon = snap.monitor_count > 1;
+    let mut sorted: Vec<&WindowEntry> = snap.windows.iter().collect();
+    sorted.sort_by(|a, b| {
+        a.display_index
+            .cmp(&b.display_index)
+            .then_with(|| a.space_index.cmp(&b.space_index))
+            .then_with(|| a.z_index.cmp(&b.z_index))
+    });
+
+    let mut distinct_displays: HashSet<usize> = HashSet::new();
     let mut groups: BTreeMap<(usize, usize), (Vec<String>, HashMap<String, usize>)> =
         BTreeMap::new();
 
-    for w in &snap.windows {
-        let key = (w.display_index.max(1), w.space_index.max(1));
-        let entry = groups.entry(key).or_insert_with(|| (Vec::new(), HashMap::new()));
+    for w in sorted {
+        let di = w.display_index.max(1);
+        let si = w.space_index.max(1);
+        distinct_displays.insert(di);
+        let entry = groups.entry((di, si)).or_insert_with(|| (Vec::new(), HashMap::new()));
         let label = if !w.app_name.is_empty() {
             w.app_name.clone()
         } else {
@@ -327,31 +337,48 @@ pub fn summarize_snapshot_i18n(snap: &LayoutSnapshot, one_line: bool, is_zh: boo
         return if is_zh { "空会话".into() } else { "Empty session".into() };
     }
 
+    let multi_mon = distinct_displays.len() > 1;
     let mut parts_per_space = Vec::new();
     for ((di, si), (order, counts)) in groups {
+        let has_stack = order.len() > 1;
         let apps: Vec<String> = order
             .into_iter()
-            .map(|lbl| {
+            .enumerate()
+            .map(|(idx, lbl)| {
                 let c = counts.get(&lbl).copied().unwrap_or(1);
-                if c > 1 {
+                let base = if c > 1 {
                     format!("{} ×{}", lbl, c)
                 } else {
                     lbl
+                };
+                if !one_line && has_stack && idx == 0 {
+                    if is_zh {
+                        format!("[顶] {}", base)
+                    } else {
+                        format!("[Top] {}", base)
+                    }
+                } else {
+                    base
                 }
             })
             .collect();
+        let stack_hint = if !one_line && has_stack {
+            if is_zh { "（顶→底）" } else { " (Top→Bottom)" }
+        } else {
+            ""
+        };
         let prefix = if multi_mon {
             if is_zh {
-                format!("显示器 {} · 桌面 {}: ", di, si)
+                format!("显示器 {} · 桌面 {}{}: ", di, si, stack_hint)
             } else {
-                format!("Display {} · Space {}: ", di, si)
+                format!("Display {} · Space {}{}: ", di, si, stack_hint)
             }
         } else if is_zh {
-            format!("桌面 {}: ", si)
+            format!("桌面 {}{}: ", si, stack_hint)
         } else {
-            format!("Space {}: ", si)
+            format!("Space {}{}: ", si, stack_hint)
         };
-        parts_per_space.push(format!("{}{}", prefix, apps.join(", ")));
+        parts_per_space.push(format!("{}{}", prefix, apps.join(" \u{203a} ")));
     }
 
     if one_line {
@@ -415,5 +442,39 @@ mod tests {
         assert!(backups.len() <= 2);
 
         let _ = fs::remove_dir_all(tmp);
+    }
+
+    #[test]
+    fn summarize_snapshot_shows_top_to_bottom_z_order() {
+        let mk = |app: &str, z: usize| WindowEntry {
+            name: app.into(),
+            app_name: app.into(),
+            bundle_id: format!("test.{}", app),
+            path: None,
+            title: String::new(),
+            display_index: 1,
+            space_index: 3,
+            z_index: z,
+            fullscreen: false,
+            frame: Rect::default(),
+        };
+        // Intentionally push out of z_index order to verify sorting
+        let snap = LayoutSnapshot {
+            name: "Base".into(),
+            slot: Some(1),
+            monitor_count: 1,
+            displays: vec![],
+            windows: vec![mk("Gemini", 2), mk("Antigravity", 0), mk("TRAE CN", 1)],
+            active_space: ActiveSpaceRef::default(),
+            saved_at: String::new(),
+        };
+        let one_line = summarize_snapshot_i18n(&snap, true, true);
+        assert_eq!(one_line, "桌面 3: Antigravity \u{203a} TRAE CN \u{203a} Gemini");
+
+        let multi = summarize_snapshot_i18n(&snap, false, true);
+        assert_eq!(
+            multi,
+            "桌面 3（顶→底）: [顶] Antigravity \u{203a} TRAE CN \u{203a} Gemini"
+        );
     }
 }

@@ -33,6 +33,35 @@ extern void CoreDockSendNotification(CFStringRef notification, void *unknown);
 
 typedef void (*BridgedPerformFn)(id operation);
 typedef void (*LegacyMoveFn)(int cid, CFArrayRef window_list, uint64_t sid);
+typedef CFArrayRef (*SLSCopyWindowsWithOptionsAndTagsFn)(
+    int cid,
+    int owner,
+    CFArrayRef spaces,
+    uint32_t options,
+    uint64_t *set_tags,
+    uint64_t *clear_tags
+);
+typedef CGError (*SLPSSetFrontProcessFn)(const ProcessSerialNumber *psn, uint32_t wid, uint32_t mode);
+
+static SLSCopyWindowsWithOptionsAndTagsFn resolve_sls_copy_windows(void) {
+    static int looked = 0;
+    static SLSCopyWindowsWithOptionsAndTagsFn fn = NULL;
+    if (!looked) {
+        looked = 1;
+        fn = (SLSCopyWindowsWithOptionsAndTagsFn)dlsym(RTLD_DEFAULT, "SLSCopyWindowsWithOptionsAndTags");
+    }
+    return fn;
+}
+
+static SLPSSetFrontProcessFn resolve_slps_set_front(void) {
+    static int looked = 0;
+    static SLPSSetFrontProcessFn fn = NULL;
+    if (!looked) {
+        looked = 1;
+        fn = (SLPSSetFrontProcessFn)dlsym(RTLD_DEFAULT, "_SLPSSetFrontProcessWithOptions");
+    }
+    return fn;
+}
 
 static int g_cid = 0;
 static int get_cid(void) {
@@ -291,6 +320,53 @@ static NSDictionary<NSNumber *, NSString *> *ax_standard_windows_for_pid(pid_t p
     return titles;
 }
 
+static void fill_c_window_info(
+    CWindowInfo *dst,
+    NSDictionary *w,
+    uint32_t wid,
+    pid_t pid,
+    uint64_t sid,
+    CGRect bounds,
+    NSRunningApplication *app,
+    int cid,
+    BOOL ax_trusted,
+    NSSet<NSNumber *> *active_spaces,
+    NSMutableDictionary<NSNumber *, NSMutableSet<NSNumber *> *> *std_cache,
+    NSMutableDictionary<NSNumber *, NSDictionary<NSNumber *, NSString *> *> *titles_cache
+) {
+    int32_t is_std_on_cur = 1;
+    NSString *win_title = w[(__bridge NSString *)kCGWindowName] ?: @"";
+
+    if (ax_trusted && [active_spaces containsObject:@(sid)]) {
+        NSMutableSet<NSNumber *> *std_set = std_cache[@(pid)];
+        NSDictionary<NSNumber *, NSString *> *t_map = titles_cache[@(pid)];
+        if (!std_set) {
+            std_set = [NSMutableSet set];
+            t_map = ax_standard_windows_for_pid(pid, std_set);
+            std_cache[@(pid)] = std_set;
+            titles_cache[@(pid)] = t_map;
+        }
+        is_std_on_cur = [std_set containsObject:@(wid)] ? 1 : 0;
+        if (t_map[@(wid)]) win_title = t_map[@(wid)];
+    }
+
+    memset(dst, 0, sizeof(CWindowInfo));
+    dst->win_id = wid;
+    dst->pid = pid;
+    dst->x = bounds.origin.x;
+    dst->y = bounds.origin.y;
+    dst->w = bounds.size.width;
+    dst->h = bounds.size.height;
+    dst->space_id = sid;
+    dst->is_fullscreen = (SLSSpaceGetType(cid, sid) == 4) ? 1 : 0;
+    dst->is_ax_standard_on_current = is_std_on_cur;
+
+    copy_nsstring(app.localizedName ?: @"", dst->app_name, sizeof(dst->app_name));
+    copy_nsstring(app.bundleIdentifier ?: @"", dst->bundle_id, sizeof(dst->bundle_id));
+    copy_nsstring(app.bundleURL.path ?: @"", dst->app_path, sizeof(dst->app_path));
+    copy_nsstring(win_title, dst->title, sizeof(dst->title));
+}
+
 int32_t ss_list_all_windows(CWindowInfo *out_buf, int32_t max_count) {
     if (!out_buf || max_count <= 0) return 0;
     @autoreleasepool {
@@ -298,10 +374,18 @@ int32_t ss_list_all_windows(CWindowInfo *out_buf, int32_t max_count) {
         BOOL ax_trusted = AXIsProcessTrusted();
 
         NSMutableSet<NSNumber *> *active_spaces = [NSMutableSet set];
+        NSMutableArray<NSNumber *> *ordered_spaces = [NSMutableArray array];
         NSArray *managed = CFBridgingRelease(SLSCopyManagedDisplaySpaces(cid));
         for (NSDictionary *d in managed) {
             NSNumber *cs = d[@"Current Space"][@"id64"];
             if (cs) [active_spaces addObject:cs];
+            for (NSDictionary *sp in d[@"Spaces"]) {
+                uint64_t sid = [sp[@"id64"] unsignedLongLongValue];
+                int stype = [sp[@"type"] intValue];
+                if (sid != 0 && (stype == 0 || stype == 4)) {
+                    [ordered_spaces addObject:@(sid)];
+                }
+            }
         }
 
         NSArray<NSRunningApplication *> *running = [[NSWorkspace sharedWorkspace] runningApplications];
@@ -319,7 +403,67 @@ int32_t ss_list_all_windows(CWindowInfo *out_buf, int32_t max_count) {
         if (!cg_list) return 0;
         NSArray *wins = CFBridgingRelease(cg_list);
 
+        NSMutableDictionary<NSNumber *, NSDictionary *> *cg_by_wid = [NSMutableDictionary dictionary];
+        for (NSDictionary *w in wins) {
+            if ([w[(__bridge NSString *)kCGWindowLayer] intValue] != 0) continue;
+            pid_t pid = [w[(__bridge NSString *)kCGWindowOwnerPID] intValue];
+            if (!app_by_pid[@(pid)]) continue;
+            uint32_t wid = [w[(__bridge NSString *)kCGWindowNumber] unsignedIntValue];
+            if (wid == 0) continue;
+            CGRect bounds = CGRectZero;
+            CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)w[(__bridge NSString *)kCGWindowBounds], &bounds);
+            if (bounds.size.width < 220.0 || bounds.size.height < 150.0) continue;
+            cg_by_wid[@(wid)] = w;
+        }
+
         int32_t written = 0;
+        SLSCopyWindowsWithOptionsAndTagsFn sls_copy_wins = resolve_sls_copy_windows();
+
+        if (sls_copy_wins && ordered_spaces.count > 0) {
+            NSMutableSet<NSNumber *> *seen_wids = [NSMutableSet set];
+            for (NSNumber *sid_num in ordered_spaces) {
+                if (written >= max_count) break;
+                uint64_t sid = [sid_num unsignedLongLongValue];
+                uint64_t set_tags = 0, clear_tags = 0;
+                CFArrayRef space_arr = (__bridge CFArrayRef)@[sid_num];
+                // options = 0x2 returns ordered-in windows on this Space in strict front-to-back compositing Z-order
+                CFArrayRef sw_ref = sls_copy_wins(cid, 0, space_arr, 0x2, &set_tags, &clear_tags);
+                if (!sw_ref) continue;
+                NSArray<NSNumber *> *sw_list = CFBridgingRelease(sw_ref);
+                for (NSNumber *wid_num in sw_list) {
+                    if (written >= max_count) break;
+                    if ([seen_wids containsObject:wid_num]) continue;
+                    NSDictionary *w = cg_by_wid[wid_num];
+                    if (!w) continue;
+                    [seen_wids addObject:wid_num];
+
+                    pid_t pid = [w[(__bridge NSString *)kCGWindowOwnerPID] intValue];
+                    NSRunningApplication *app = app_by_pid[@(pid)];
+                    if (!app) continue;
+                    CGRect bounds = CGRectZero;
+                    CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)w[(__bridge NSString *)kCGWindowBounds], &bounds);
+
+                    fill_c_window_info(
+                        &out_buf[written],
+                        w,
+                        [wid_num unsignedIntValue],
+                        pid,
+                        sid,
+                        bounds,
+                        app,
+                        cid,
+                        ax_trusted,
+                        active_spaces,
+                        std_cache,
+                        titles_cache
+                    );
+                    written++;
+                }
+            }
+            return written;
+        }
+
+        // Fallback if SLSCopyWindowsWithOptionsAndTags is unavailable
         for (NSDictionary *w in wins) {
             if (written >= max_count) break;
             if ([w[(__bridge NSString *)kCGWindowLayer] intValue] != 0) continue;
@@ -333,43 +477,25 @@ int32_t ss_list_all_windows(CWindowInfo *out_buf, int32_t max_count) {
 
             CGRect bounds = CGRectZero;
             CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)w[(__bridge NSString *)kCGWindowBounds], &bounds);
-            if (bounds.size.width <= 50.0 || bounds.size.height <= 50.0) continue;
+            if (bounds.size.width < 220.0 || bounds.size.height < 150.0) continue;
 
             uint64_t sid = primary_space_for_window(wid);
             if (sid == 0) continue;
 
-            int32_t is_std_on_cur = 1;
-            NSString *win_title = w[(__bridge NSString *)kCGWindowName] ?: @"";
-
-            if (ax_trusted && [active_spaces containsObject:@(sid)]) {
-                NSMutableSet<NSNumber *> *std_set = std_cache[@(pid)];
-                NSDictionary<NSNumber *, NSString *> *t_map = titles_cache[@(pid)];
-                if (!std_set) {
-                    std_set = [NSMutableSet set];
-                    t_map = ax_standard_windows_for_pid(pid, std_set);
-                    std_cache[@(pid)] = std_set;
-                    titles_cache[@(pid)] = t_map;
-                }
-                is_std_on_cur = [std_set containsObject:@(wid)] ? 1 : 0;
-                if (t_map[@(wid)]) win_title = t_map[@(wid)];
-            }
-
-            CWindowInfo *dst = &out_buf[written];
-            memset(dst, 0, sizeof(CWindowInfo));
-            dst->win_id = wid;
-            dst->pid = pid;
-            dst->x = bounds.origin.x;
-            dst->y = bounds.origin.y;
-            dst->w = bounds.size.width;
-            dst->h = bounds.size.height;
-            dst->space_id = sid;
-            dst->is_fullscreen = (SLSSpaceGetType(cid, sid) == 4) ? 1 : 0;
-            dst->is_ax_standard_on_current = is_std_on_cur;
-
-            copy_nsstring(app.localizedName ?: @"", dst->app_name, sizeof(dst->app_name));
-            copy_nsstring(app.bundleIdentifier ?: @"", dst->bundle_id, sizeof(dst->bundle_id));
-            copy_nsstring(app.bundleURL.path ?: @"", dst->app_path, sizeof(dst->app_path));
-            copy_nsstring(win_title, dst->title, sizeof(dst->title));
+            fill_c_window_info(
+                &out_buf[written],
+                w,
+                wid,
+                pid,
+                sid,
+                bounds,
+                app,
+                cid,
+                ax_trusted,
+                active_spaces,
+                std_cache,
+                titles_cache
+            );
             written++;
         }
         return written;
@@ -730,16 +856,40 @@ int32_t ss_set_window_fullscreen(int32_t pid, uint32_t win_id, int32_t fullscree
 
 int32_t ss_focus_window(int32_t pid, uint32_t win_id) {
     @autoreleasepool {
+        int cid = get_cid();
+        int owner_cid = 0;
+        ProcessSerialNumber psn = {0, 0};
+        BOOL has_psn = NO;
+        if (SLSGetWindowOwner(cid, win_id, &owner_cid) == kCGErrorSuccess &&
+            SLSGetConnectionPSN(owner_cid, &psn) == kCGErrorSuccess) {
+            has_psn = YES;
+        }
+
+        SLPSSetFrontProcessFn slps_front = resolve_slps_set_front();
+        if (slps_front && has_psn) {
+            // kCPSUserGenerated (0x200): synchronously promotes target window & process in WindowServer
+            slps_front(&psn, win_id, 0x200);
+        }
+
         NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
         if (app) {
             [app activateWithOptions:NSApplicationActivateIgnoringOtherApps];
         }
+
         AXUIElementRef ax_win = copy_ax_window_by_id(pid, win_id);
-        if (!ax_win) return 0;
-        AXUIElementPerformAction(ax_win, kAXRaiseAction);
-        AXUIElementSetAttributeValue(ax_win, kAXMainAttribute, kCFBooleanTrue);
-        CFRelease(ax_win);
-        return 1;
+        if (ax_win) {
+            AXUIElementPerformAction(ax_win, kAXRaiseAction);
+            AXUIElementSetAttributeValue(ax_win, kAXMainAttribute, kCFBooleanTrue);
+            CFRelease(ax_win);
+        }
+
+        if (has_psn) {
+            uint64_t sid = primary_space_for_window(win_id);
+            if (sid != 0) {
+                SLSSpaceSetFrontPSN(cid, sid, &psn);
+            }
+        }
+        return (ax_win != NULL || has_psn) ? 1 : 0;
     }
 }
 
