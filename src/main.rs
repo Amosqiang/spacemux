@@ -18,7 +18,7 @@ use engine::{
     read_live_windows, restore_snapshot, show_toast,
 };
 use ffi::*;
-use fuzzy::{build_palette_rows_i18n, PaletteAction, PaletteRow};
+use fuzzy::{build_palette_rows_for_mode, PaletteAction, PaletteMode, PaletteRow};
 use keycodes::{
     combo_to_string, mac_keycode, parse_carbon_mods, parse_combo, pretty_combo, pretty_mods,
     string_to_combo,
@@ -54,6 +54,7 @@ struct AppRuntime {
     store: LayoutStore,
     snap_state: SnapState,
     palette_rows: Vec<PaletteRow>,
+    palette_mode: PaletteMode,
     last_palette_query: String,
     menu_visible: bool,
 }
@@ -256,17 +257,14 @@ fn push_palette_rows_to_ui(rows: &[PaletteRow], preferred_row: c_int) {
         .iter()
         .map(|r| CString::new(r.badge.as_str()).unwrap_or_default())
         .collect();
-    let c_paths: Vec<CString> = rows
-        .iter()
-        .map(|r| CString::new(r.app_path.as_deref().unwrap_or("")).unwrap_or_default())
-        .collect();
 
     let items: Vec<CPaletteItem> = (0..rows.len())
         .map(|i| CPaletteItem {
             title: c_titles[i].as_ptr(),
             subtitle: c_subs[i].as_ptr(),
             badge: c_badges[i].as_ptr(),
-            app_path: c_paths[i].as_ptr(),
+            icon_kind: rows[i].icon as c_int,
+            slot_num: rows[i].slot_num as c_int,
             can_delete: if rows[i].can_delete { 1 } else { 0 },
             is_destructive: if rows[i].is_destructive { 1 } else { 0 },
         })
@@ -277,12 +275,14 @@ fn push_palette_rows_to_ui(rows: &[PaletteRow], preferred_row: c_int) {
     }
 }
 
-fn rebuild_and_push_palette(rt: &mut AppRuntime, query: &str, preferred_row: c_int) {
+fn rebuild_and_push_palette(rt: &mut AppRuntime, mode: PaletteMode, query: &str, preferred_row: c_int) {
+    rt.palette_mode = mode;
     rt.last_palette_query = query.to_string();
     let layouts = rt.store.sorted_list();
     let mods_pretty = pretty_mods(&rt.cfg.hotkeys.layout_mods);
-    rt.palette_rows = build_palette_rows_i18n(
+    rt.palette_rows = build_palette_rows_for_mode(
         &layouts,
+        mode,
         query,
         rt.menu_visible,
         &mods_pretty,
@@ -291,14 +291,14 @@ fn rebuild_and_push_palette(rt: &mut AppRuntime, query: &str, preferred_row: c_i
     push_palette_rows_to_ui(&rt.palette_rows, preferred_row);
 }
 
-fn open_palette_prefilled(initial: &str) {
+fn open_palette_in_mode(mode: PaletteMode, initial: &str) {
     with_runtime(|rt| {
-        rebuild_and_push_palette(rt, initial, 0);
+        rebuild_and_push_palette(rt, mode, initial, 0);
     });
-    if initial.is_empty() {
+    if let Ok(c) = CString::new(initial) {
+        unsafe { ss_open_palette_mode(mode as c_int, c.as_ptr()) };
+    } else {
         unsafe { ss_open_palette() };
-    } else if let Ok(c) = CString::new(initial) {
-        unsafe { ss_open_palette_with_query(c.as_ptr()) };
     }
 }
 
@@ -471,8 +471,9 @@ fn do_set_language(lang: UiLanguage, show_notice: bool) {
         unsafe { ss_set_ui_language(is_zh) };
         refresh_menu_bar(rt);
         refresh_settings_sessions(rt);
+        let mode = rt.palette_mode;
         let q = rt.last_palette_query.clone();
-        rebuild_and_push_palette(rt, &q, 0);
+        rebuild_and_push_palette(rt, mode, &q, 0);
     });
     if show_notice {
         show_toast(
@@ -515,10 +516,10 @@ fn do_reload() {
 extern "C" fn on_hotkey(hotkey_id: c_uint) {
     match hotkey_id {
         HK_SAVE => do_save_interactive(),
-        HK_PALETTE => open_palette_prefilled(""),
-        HK_DELETE => open_palette_prefilled("del "),
+        HK_PALETTE => open_palette_in_mode(PaletteMode::Normal, ""),
+        HK_DELETE => open_palette_in_mode(PaletteMode::Delete, ""),
         HK_RELOAD => do_reload(),
-        HK_REMINDER => open_palette_prefilled("r "),
+        HK_REMINDER => open_palette_in_mode(PaletteMode::Reminder, ""),
         id if (HK_SLOT_BASE + 1..=HK_SLOT_BASE + 9).contains(&id) => {
             let slot = (id - HK_SLOT_BASE) as u8;
             let found = with_runtime(|rt| rt.store.find_by_slot(slot)).flatten();
@@ -585,23 +586,25 @@ extern "C" fn on_left_opt(space_idx: c_int) {
     }
 }
 
-extern "C" fn on_palette_query(q_ptr: *const c_char) {
+extern "C" fn on_palette_query(mode: c_int, q_ptr: *const c_char) {
     let query = if q_ptr.is_null() {
         String::new()
     } else {
         unsafe { CStr::from_ptr(q_ptr) }.to_string_lossy().into_owned()
     };
+    let pmode = PaletteMode::from_c(mode);
     with_runtime(|rt| {
-        rebuild_and_push_palette(rt, &query, 0);
+        rebuild_and_push_palette(rt, pmode, &query, 0);
     });
 }
 
-extern "C" fn on_palette_delete(row_idx: c_int, q_ptr: *const c_char) {
+extern "C" fn on_palette_delete(mode: c_int, row_idx: c_int, q_ptr: *const c_char) {
     let query = if q_ptr.is_null() {
         String::new()
     } else {
         unsafe { CStr::from_ptr(q_ptr) }.to_string_lossy().into_owned()
     };
+    let pmode = PaletteMode::from_c(mode);
     let target_name = with_runtime(|rt| {
         if row_idx < 0 || (row_idx as usize) >= rt.palette_rows.len() {
             return None;
@@ -616,7 +619,7 @@ extern "C" fn on_palette_delete(row_idx: c_int, q_ptr: *const c_char) {
     if let Some(name) = target_name {
         let _ = do_delete_session_by_name(&name);
         with_runtime(|rt| {
-            rebuild_and_push_palette(rt, &query, row_idx);
+            rebuild_and_push_palette(rt, pmode, &query, row_idx);
         });
     }
 }
@@ -714,8 +717,8 @@ extern "C" fn on_url(url_ptr: *const c_char) {
     }
 
     match action {
-        "palette" => open_palette_prefilled(""),
-        "delete" => open_palette_prefilled("del "),
+        "palette" => open_palette_in_mode(PaletteMode::Normal, ""),
+        "delete" => open_palette_in_mode(PaletteMode::Delete, ""),
         "settings" => do_open_settings(),
         "reload" => do_reload(),
         "remind" => {
@@ -725,7 +728,7 @@ extern "C" fn on_url(url_ptr: *const c_char) {
                     Err(e) => show_toast(&format!("Reminder error: {}", e), 3.2),
                 }
             } else {
-                open_palette_prefilled("r ");
+                open_palette_in_mode(PaletteMode::Reminder, "");
             }
         }
         "save" | "new" => {
@@ -752,8 +755,8 @@ extern "C" fn on_url(url_ptr: *const c_char) {
 
 extern "C" fn on_menu(action_id: c_int, idx: c_int) {
     match action_id {
-        1 => open_palette_prefilled(""),
-        2 => open_palette_prefilled("r "),
+        1 => open_palette_in_mode(PaletteMode::Normal, ""),
+        2 => open_palette_in_mode(PaletteMode::Reminder, ""),
         3 => do_save_interactive(),
         4 => do_open_settings(),
         5 => {
@@ -799,10 +802,17 @@ extern "C" fn on_menu(action_id: c_int, idx: c_int) {
             );
         }
         7 => unsafe { ss_quit_app() },
-        8 => {
-            let next = if is_zh_ui() { UiLanguage::En } else { UiLanguage::Zh };
-            do_set_language(next, true);
+        8 => do_set_language(UiLanguage::Zh, true),
+        9 => do_set_language(UiLanguage::En, true),
+        10 => do_reload(),
+        11 => {
+            if let Some(p) = with_runtime(|rt| rt.config_dir.join("config.toml")) {
+                if let Ok(c) = CString::new(p.to_string_lossy().as_bytes()) {
+                    unsafe { ss_open_file_in_editor(c.as_ptr()) };
+                }
+            }
         }
+        12 => open_palette_in_mode(PaletteMode::Delete, ""),
         100 => {
             let picked = with_runtime(|rt| rt.store.sorted_list().get(idx as usize).cloned()).flatten();
             if let Some(l) = picked {
@@ -1330,6 +1340,7 @@ fn main() {
         store,
         snap_state: SnapState::default(),
         palette_rows: Vec::new(),
+        palette_mode: PaletteMode::Normal,
         last_palette_query: String::new(),
         menu_visible,
     };

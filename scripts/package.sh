@@ -4,7 +4,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
-VERSION="${1:-0.3.0}"
+VERSION="${1:-0.4.0}"
 ARCH_LABEL="${2:-arm64}"
 BIN_PATH="${3:-target/release/spacemux}"
 

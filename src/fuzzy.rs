@@ -1,6 +1,35 @@
 use crate::reminder::parse_reminder_input;
 use crate::store::{summarize_snapshot_i18n, LayoutSnapshot};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PaletteMode {
+    Normal = 0,
+    Reminder = 1,
+    Delete = 2,
+}
+
+impl PaletteMode {
+    pub fn from_c(v: i32) -> Self {
+        match v {
+            1 => Self::Reminder,
+            2 => Self::Delete,
+            _ => Self::Normal,
+        }
+    }
+}
+
+#[repr(i32)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PaletteIcon {
+    Session = 0,
+    Add = 1,
+    Reminder = 2,
+    Delete = 3,
+    Settings = 4,
+    Language = 5,
+    Command = 6,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PaletteAction {
     RestoreLayout(String),
@@ -22,7 +51,8 @@ pub struct PaletteRow {
     pub title: String,
     pub subtitle: String,
     pub badge: String,
-    pub app_path: Option<String>,
+    pub icon: PaletteIcon,
+    pub slot_num: u8,
     pub can_delete: bool,
     pub is_destructive: bool,
     pub action: PaletteAction,
@@ -81,11 +111,124 @@ pub fn fuzzy_score(query: &str, candidate: &str) -> Option<i64> {
 
 #[allow(dead_code)]
 pub fn build_palette_rows(layouts: &[LayoutSnapshot], raw_query: &str, menu_visible: bool) -> Vec<PaletteRow> {
-    build_palette_rows_i18n(layouts, raw_query, menu_visible, "\u{2303}\u{2325}\u{2318}", false)
+    build_palette_rows_for_mode(
+        layouts,
+        PaletteMode::Normal,
+        raw_query,
+        menu_visible,
+        "\u{2303}\u{2325}\u{2318}",
+        false,
+    )
 }
 
+#[allow(dead_code)]
 pub fn build_palette_rows_i18n(
     layouts: &[LayoutSnapshot],
+    raw_query: &str,
+    menu_visible: bool,
+    slot_mods_pretty: &str,
+    is_zh: bool,
+) -> Vec<PaletteRow> {
+    build_palette_rows_for_mode(
+        layouts,
+        PaletteMode::Normal,
+        raw_query,
+        menu_visible,
+        slot_mods_pretty,
+        is_zh,
+    )
+}
+
+fn build_reminder_preview_row(body: &str, is_zh: bool) -> PaletteRow {
+    let parsed = parse_reminder_input(body);
+    let due_part = match &parsed.human_due {
+        Some(d) => format!("\u{23f0} {}", d),
+        None => {
+            if is_zh {
+                "\u{23f0} 不限时间".into()
+            } else {
+                "\u{23f0} No due time".into()
+            }
+        }
+    };
+    let list_part = match &parsed.list_name {
+        Some(l) => format!("#{}", l),
+        None => {
+            if is_zh {
+                "默认列表".into()
+            } else {
+                "Default List".into()
+            }
+        }
+    };
+    PaletteRow {
+        title: parsed.title,
+        subtitle: format!("{}  ·  {}", due_part, list_part),
+        badge: "\u{21a9}".into(),
+        icon: PaletteIcon::Reminder,
+        slot_num: 0,
+        can_delete: false,
+        is_destructive: false,
+        action: PaletteAction::AddReminder(body.to_string()),
+        score: 1000,
+    }
+}
+
+fn build_delete_rows(layouts: &[LayoutSnapshot], sub_q: &str, is_zh: bool) -> Vec<PaletteRow> {
+    let mut rows = Vec::new();
+    for item in layouts {
+        if let Some(sc) = fuzzy_score(sub_q, &item.name) {
+            let summary = summarize_snapshot_i18n(item, true, is_zh);
+            rows.push(PaletteRow {
+                title: item.name.clone(),
+                subtitle: if is_zh {
+                    format!("{} 个窗口 · {}", item.windows.len(), summary)
+                } else {
+                    format!("{} windows · {}", item.windows.len(), summary)
+                },
+                badge: "\u{21a9}".into(),
+                icon: PaletteIcon::Delete,
+                slot_num: item.slot.unwrap_or(0),
+                can_delete: true,
+                is_destructive: true,
+                action: PaletteAction::DeleteDirect(item.name.clone()),
+                score: sc,
+            });
+        }
+    }
+    if rows.is_empty() {
+        rows.push(PaletteRow {
+            title: if layouts.is_empty() {
+                if is_zh {
+                    "暂无已保存的桌面会话".into()
+                } else {
+                    "No saved sessions to delete".into()
+                }
+            } else if is_zh {
+                format!("未找到匹配的会话「{}」", sub_q)
+            } else {
+                format!("No session matching \"{}\"", sub_q)
+            },
+            subtitle: if is_zh {
+                "输入其他名称或按 Esc 关闭".into()
+            } else {
+                "Type another name or press Esc to close".into()
+            },
+            badge: "".into(),
+            icon: PaletteIcon::Delete,
+            slot_num: 0,
+            can_delete: false,
+            is_destructive: false,
+            action: PaletteAction::Noop,
+            score: 0,
+        });
+    }
+    rows
+}
+
+pub fn build_palette_rows_for_mode(
+    layouts: &[LayoutSnapshot],
+    mode: PaletteMode,
     raw_query: &str,
     menu_visible: bool,
     slot_mods_pretty: &str,
@@ -94,7 +237,26 @@ pub fn build_palette_rows_i18n(
     let q = raw_query.trim();
     let ql = q.to_lowercase();
 
-    // 0. Quick Reminder (`r` / `remind` / `提醒`)
+    // Dedicated Reminder Mode (⌥⌘R): compact single-bar when empty, 1 live preview row when typing
+    if mode == PaletteMode::Reminder {
+        let body = strip_cmd_prefix(q, &["remind ", "r ", "提醒 "])
+            .unwrap_or(q)
+            .trim();
+        if body.is_empty() {
+            return Vec::new();
+        }
+        return vec![build_reminder_preview_row(body, is_zh)];
+    }
+
+    // Dedicated Delete Mode (⌃⌥⌘D)
+    if mode == PaletteMode::Delete {
+        let sub_q = strip_cmd_prefix(q, &["del ", "rm ", "d ", "删除 "])
+            .unwrap_or(q)
+            .trim();
+        return build_delete_rows(layouts, sub_q, is_zh);
+    }
+
+    // Normal Mode (⌃⌥⌘W): power-user inline prefixes still work seamlessly
     if ql == "r"
         || ql == "remind"
         || ql == "提醒"
@@ -109,98 +271,47 @@ pub fn build_palette_rows_i18n(
         } else {
             ""
         };
-
         if body.is_empty() {
             return vec![PaletteRow {
                 title: if is_zh {
-                    "添加到系统「提醒事项」…".into()
+                    "添加到提醒事项…".into()
                 } else {
                     "Add to Apple Reminders…".into()
                 },
                 subtitle: if is_zh {
-                    "示例: r 明天下午3点开会  ·  r 30分钟后拿快递  ·  r #工作 交周报".into()
+                    "例：r 明天下午3点开会 #工作 · r 30分钟后拿快递".into()
                 } else {
-                    "e.g. 'r call Bob tomorrow 9am' · 'r in 30m check oven' · 'r #Work report'".into()
+                    "e.g. r tomorrow 3pm sync #Work · r in 30m check oven".into()
                 },
-                badge: if is_zh { "提醒".into() } else { "EventKit".into() },
-                app_path: None,
+                badge: "".into(),
+                icon: PaletteIcon::Reminder,
+                slot_num: 0,
                 can_delete: false,
                 is_destructive: false,
                 action: PaletteAction::Noop,
                 score: 1000,
             }];
         }
-
-        let parsed = parse_reminder_input(body);
-        let due_part = match &parsed.human_due {
-            Some(d) => {
-                if is_zh {
-                    format!("时间: {} (开启提醒)", d)
-                } else {
-                    format!("Due: {} (Alarm ON)", d)
-                }
-            }
-            None => {
-                if is_zh {
-                    "无截止时间".into()
-                } else {
-                    "No due time".into()
-                }
-            }
-        };
-        let list_part = match &parsed.list_name {
-            Some(l) => {
-                if is_zh {
-                    format!("列表: #{}", l)
-                } else {
-                    format!("List: #{}", l)
-                }
-            }
-            None => {
-                if is_zh {
-                    "默认列表".into()
-                } else {
-                    "Default List".into()
-                }
-            }
-        };
-        return vec![PaletteRow {
-            title: if is_zh {
-                format!("+ 提醒: {}", parsed.title)
-            } else {
-                format!("+ Reminder: {}", parsed.title)
-            },
-            subtitle: if is_zh {
-                format!("{}  ·  {}  ·  按 \u{21a9} 直接写入提醒事项", due_part, list_part)
-            } else {
-                format!("{}  ·  {}  ·  Press \u{21a9} to save via EventKit", due_part, list_part)
-            },
-            badge: if is_zh { "\u{21a9} 添加".into() } else { "\u{21a9} Add".into() },
-            app_path: None,
-            can_delete: false,
-            is_destructive: false,
-            action: PaletteAction::AddReminder(body.to_string()),
-            score: 1000,
-        }];
+        return vec![build_reminder_preview_row(body, is_zh)];
     }
 
-    // 1. Direct `save <name>` / `new <name>` / `s <name>` / `保存 <name>` / `新建 <name>`
     if let Some(rest) = strip_cmd_prefix(q, &["save ", "new ", "s ", "保存 ", "新建 "]) {
         let name = rest.trim();
         if !name.is_empty() {
             return vec![PaletteRow {
                 title: if is_zh {
-                    format!("保存 / 覆盖桌面会话「{}」", name)
+                    format!("保存当前桌面为「{}」", name)
                 } else {
-                    format!("Save / Overwrite Session \"{}\"", name)
+                    format!("Save Desktop as \"{}\"", name)
                 },
                 subtitle: if is_zh {
-                    "按 \u{21a9} 立即记录所有桌面空间与窗口层级（自动备份旧版本）".into()
+                    "捕获所有桌面空间与窗口层级（重名自动备份）".into()
                 } else {
-                    "Press \u{21a9} to capture all Spaces & Z-order now (auto-backs up previous)".into()
+                    "Capture all Spaces & Z-order (auto-backs up existing)".into()
                 },
-                badge: if is_zh { "\u{21a9} 保存".into() } else { "\u{21a9} Save".into() },
-                app_path: None,
+                badge: "\u{21a9}".into(),
+                icon: PaletteIcon::Add,
+                slot_num: 0,
                 can_delete: false,
                 is_destructive: false,
                 action: PaletteAction::SaveDirect(name.to_string()),
@@ -209,7 +320,6 @@ pub fn build_palette_rows_i18n(
         }
     }
 
-    // 2. Direct Delete Mode (`del` / `rm` / `d ` / `删除` / triggered by ⌃⌥⌘D)
     if ql == "del"
         || ql == "rm"
         || ql == "删除"
@@ -225,73 +335,7 @@ pub fn build_palette_rows_i18n(
         } else {
             ""
         };
-        let mut rows = Vec::new();
-        for item in layouts {
-            if let Some(sc) = fuzzy_score(sub_q, &item.name) {
-                let badge = item
-                    .slot
-                    .map(|s| {
-                        if is_zh {
-                            format!("释放槽位 {}", s)
-                        } else {
-                            format!("Free Slot {}", s)
-                        }
-                    })
-                    .unwrap_or_else(|| {
-                        if is_zh {
-                            "\u{21a9} 删除".into()
-                        } else {
-                            "\u{21a9} Delete".into()
-                        }
-                    });
-                let summary = summarize_snapshot_i18n(item, true, is_zh);
-                rows.push(PaletteRow {
-                    title: if is_zh {
-                        format!("删除会话「{}」", item.name)
-                    } else {
-                        format!("Delete Session \"{}\"", item.name)
-                    },
-                    subtitle: if is_zh {
-                        format!("{} 个窗口 · {}  ·  按 \u{21a9} 立即删除", item.windows.len(), summary)
-                    } else {
-                        format!("{} windows · {}  ·  Press \u{21a9} to delete", item.windows.len(), summary)
-                    },
-                    badge,
-                    app_path: primary_app_path(item),
-                    can_delete: true,
-                    is_destructive: true,
-                    action: PaletteAction::DeleteDirect(item.name.clone()),
-                    score: sc,
-                });
-            }
-        }
-        if rows.is_empty() {
-            rows.push(PaletteRow {
-                title: if layouts.is_empty() {
-                    if is_zh {
-                        "暂无已保存的会话可删除".into()
-                    } else {
-                        "No saved sessions to delete".into()
-                    }
-                } else if is_zh {
-                    format!("未找到匹配的会话「{}」", sub_q)
-                } else {
-                    format!("No session matching \"{}\"", sub_q)
-                },
-                subtitle: if is_zh {
-                    "输入其他名称或按 Esc 关闭".into()
-                } else {
-                    "Type another name or press Esc to close".into()
-                },
-                badge: "—".into(),
-                app_path: None,
-                can_delete: false,
-                is_destructive: false,
-                action: PaletteAction::Noop,
-                score: 0,
-            });
-        }
-        return rows;
+        return build_delete_rows(layouts, sub_q, is_zh);
     }
 
     let mut rows = Vec::new();
@@ -332,7 +376,8 @@ pub fn build_palette_rows_i18n(
                     format!("{} windows · {}", item.windows.len(), summary)
                 },
                 badge,
-                app_path: primary_app_path(item),
+                icon: PaletteIcon::Session,
+                slot_num: item.slot.unwrap_or(0),
                 can_delete: true,
                 is_destructive: false,
                 action: PaletteAction::RestoreLayout(item.name.clone()),
@@ -343,26 +388,51 @@ pub fn build_palette_rows_i18n(
 
     rows.sort_by(|a, b| b.score.cmp(&a.score));
 
-    // Offer 1-Enter instant creation when typing a new session name
+    // When query is empty: show ONLY saved sessions + 1 clean "Save Current Desktop" row!
+    if q.is_empty() {
+        rows.push(PaletteRow {
+            title: if is_zh {
+                "保存当前桌面为新会话…".into()
+            } else {
+                "Save Current Desktop Session…".into()
+            },
+            subtitle: if is_zh {
+                "捕获所有桌面空间与窗口层级".into()
+            } else {
+                "Capture all Spaces & window Z-order".into()
+            },
+            badge: "\u{2303}\u{2325}\u{2318}S".into(),
+            icon: PaletteIcon::Add,
+            slot_num: 0,
+            can_delete: false,
+            is_destructive: false,
+            action: PaletteAction::SaveInteractive,
+            score: -20,
+        });
+        return rows;
+    }
+
+    // Non-empty query: offer 1-Enter instant creation + matching utility commands
     let reserved = [
         "save", "new", "reload", "config", "settings", "icon", "menu", "quit", "exit", "r",
         "remind", "lang", "language", "english", "chinese", "保存", "新建", "设置", "快捷键",
         "语言", "英文", "中文", "图标", "菜单", "重载", "刷新", "退出",
     ];
-    if !q.is_empty() && !exact_match && !reserved.contains(&ql.as_str()) {
+    if !exact_match && !reserved.contains(&ql.as_str()) {
         rows.push(PaletteRow {
             title: if is_zh {
-                format!("+ 将当前桌面保存为「{}」", q)
+                format!("保存当前桌面为「{}」", q)
             } else {
-                format!("+ Save Current Desktop as \"{}\"", q)
+                format!("Save Current Desktop as \"{}\"", q)
             },
             subtitle: if is_zh {
-                "按 \u{21a9} 捕获所有桌面空间与窗口层级，并自动分配快捷键槽位".into()
+                "按 \u{21a9} 捕获所有桌面空间与窗口层级，并自动分配槽位".into()
             } else {
-                "Press \u{21a9} to capture all Spaces & Z-order and auto-assign next slot".into()
+                "Press \u{21a9} to capture all Spaces & Z-order and assign next slot".into()
             },
-            badge: if is_zh { "\u{21a9} 新建".into() } else { "\u{21a9} New".into() },
-            app_path: None,
+            badge: "\u{21a9}".into(),
+            icon: PaletteIcon::Add,
+            slot_num: 0,
             can_delete: false,
             is_destructive: false,
             action: PaletteAction::SaveDirect(q.to_string()),
@@ -370,20 +440,21 @@ pub fn build_palette_rows_i18n(
         });
     }
 
-    if q.is_empty() || "save".contains(&ql) || "new".contains(&ql) || "保存".contains(&ql) || "新建".contains(&ql) {
+    if "save".contains(&ql) || "new".contains(&ql) || "保存".contains(&ql) || "新建".contains(&ql) {
         rows.push(PaletteRow {
             title: if is_zh {
-                "+ 保存 / 预览当前桌面会话…".into()
+                "保存当前桌面为新会话…".into()
             } else {
-                "+ Save / Preview Current Session…".into()
+                "Save Current Desktop Session…".into()
             },
             subtitle: if is_zh {
-                "提示: 也可直接在上方输入 save <名称> 或 r <提醒内容>".into()
+                "捕获所有桌面空间与窗口层级".into()
             } else {
-                "Tip: type \"save <name>\" or \"r <reminder>\" directly above".into()
+                "Capture all Spaces & window Z-order".into()
             },
             badge: "\u{2303}\u{2325}\u{2318}S".into(),
-            app_path: None,
+            icon: PaletteIcon::Add,
+            slot_num: 0,
             can_delete: false,
             is_destructive: false,
             action: PaletteAction::SaveInteractive,
@@ -391,8 +462,7 @@ pub fn build_palette_rows_i18n(
         });
     }
 
-    if q.is_empty()
-        || "settings".contains(&ql)
+    if "settings".contains(&ql)
         || "preferences".contains(&ql)
         || "shortcuts".contains(&ql)
         || "设置".contains(&ql)
@@ -400,17 +470,18 @@ pub fn build_palette_rows_i18n(
     {
         rows.push(PaletteRow {
             title: if is_zh {
-                "设置、会话管理与快捷键…".into()
+                "设置与快捷键…".into()
             } else {
-                "Settings, Sessions & Shortcuts…".into()
+                "Settings & Shortcuts…".into()
             },
             subtitle: if is_zh {
-                "管理已保存会话、开机自启、语言切换、快捷键录制与快捷启动".into()
+                "管理会话、开机自启、语言、快捷键与快捷启动".into()
             } else {
-                "Manage saved sessions, Launch at Login, Language, Hotkeys & Quick Launch".into()
+                "Manage sessions, Launch at Login, Language & Hotkeys".into()
             },
             badge: "\u{2318},".into(),
-            app_path: None,
+            icon: PaletteIcon::Settings,
+            slot_num: 0,
             can_delete: false,
             is_destructive: false,
             action: PaletteAction::OpenSettings,
@@ -418,8 +489,7 @@ pub fn build_palette_rows_i18n(
         });
     }
 
-    if q.is_empty()
-        || "language".contains(&ql)
+    if "language".contains(&ql)
         || "english".contains(&ql)
         || "chinese".contains(&ql)
         || "语言".contains(&ql)
@@ -433,12 +503,13 @@ pub fn build_palette_rows_i18n(
                 "Switch UI Language to 中文".into()
             },
             subtitle: if is_zh {
-                "将菜单栏、设置窗口与搜索面板切换为纯英文界面".into()
+                "将菜单栏、设置与搜索面板切换为纯英文".into()
             } else {
-                "Switch Menu Bar, Settings, and Palette to Chinese".into()
+                "Switch Menu Bar, Settings & Palette to Chinese".into()
             },
             badge: if is_zh { "EN".into() } else { "中文".into() },
-            app_path: None,
+            icon: PaletteIcon::Language,
+            slot_num: 0,
             can_delete: false,
             is_destructive: false,
             action: PaletteAction::ToggleLanguage,
@@ -446,26 +517,23 @@ pub fn build_palette_rows_i18n(
         });
     }
 
-    if q.is_empty() || "icon".contains(&ql) || "menu".contains(&ql) || "图标".contains(&ql) || "菜单".contains(&ql) {
+    if "icon".contains(&ql) || "menu".contains(&ql) || "图标".contains(&ql) || "菜单".contains(&ql) {
         rows.push(PaletteRow {
             title: if is_zh {
-                if menu_visible {
-                    "隐藏顶部菜单栏图标".into()
-                } else {
-                    "显示顶部菜单栏图标".into()
-                }
+                if menu_visible { "隐藏菜单栏图标".into() } else { "显示菜单栏图标".into() }
             } else if menu_visible {
                 "Hide Menu Bar Icon".into()
             } else {
                 "Show Menu Bar Icon".into()
             },
             subtitle: if is_zh {
-                "切换右上角 macOS 状态栏图标显示状态".into()
+                "切换顶部状态栏图标显示状态".into()
             } else {
-                "Toggle top-right macOS status bar icon visibility".into()
+                "Toggle top-right status bar icon".into()
             },
-            badge: if is_zh { "切换".into() } else { "Toggle".into() },
-            app_path: None,
+            badge: "".into(),
+            icon: PaletteIcon::Command,
+            slot_num: 0,
             can_delete: false,
             is_destructive: false,
             action: PaletteAction::ToggleMenuIcon,
@@ -473,20 +541,17 @@ pub fn build_palette_rows_i18n(
         });
     }
 
-    if q.is_empty() || "config".contains(&ql) || "toml".contains(&ql) || "配置".contains(&ql) {
+    if "config".contains(&ql) || "toml".contains(&ql) || "配置".contains(&ql) {
         rows.push(PaletteRow {
             title: if is_zh {
                 "编辑配置文件 (config.toml)".into()
             } else {
                 "Edit Configuration (config.toml)".into()
             },
-            subtitle: if is_zh {
-                "使用默认编辑器打开 ~/.config/spacemux/config.toml".into()
-            } else {
-                "Open ~/.config/spacemux/config.toml in your default editor".into()
-            },
+            subtitle: "~/.config/spacemux/config.toml".into(),
             badge: "TOML".into(),
-            app_path: None,
+            icon: PaletteIcon::Command,
+            slot_num: 0,
             can_delete: false,
             is_destructive: false,
             action: PaletteAction::OpenConfig,
@@ -494,20 +559,21 @@ pub fn build_palette_rows_i18n(
         });
     }
 
-    if q.is_empty() || "reload".contains(&ql) || "重载".contains(&ql) || "刷新".contains(&ql) {
+    if "reload".contains(&ql) || "重载".contains(&ql) || "刷新".contains(&ql) {
         rows.push(PaletteRow {
             title: if is_zh {
-                "重新加载配置与快捷键".into()
+                "重新加载配置".into()
             } else {
-                "Reload Configuration & Hotkeys".into()
+                "Reload Configuration".into()
             },
             subtitle: if is_zh {
-                "立即重新读取 config.toml 与 layouts.json".into()
+                "重新读取 config.toml 与 layouts.json".into()
             } else {
-                "Re-read config.toml and layouts.json immediately".into()
+                "Re-read config.toml and layouts.json".into()
             },
             badge: "\u{2303}\u{2325}\u{2318}R".into(),
-            app_path: None,
+            icon: PaletteIcon::Command,
+            slot_num: 0,
             can_delete: false,
             is_destructive: false,
             action: PaletteAction::Reload,
@@ -515,20 +581,17 @@ pub fn build_palette_rows_i18n(
         });
     }
 
-    if !q.is_empty() && ("quit".contains(&ql) || "exit".contains(&ql) || "退出".contains(&ql)) {
+    if "quit".contains(&ql) || "exit".contains(&ql) || "退出".contains(&ql) {
         rows.push(PaletteRow {
-            title: if is_zh {
-                "退出 Spacemux".into()
-            } else {
-                "Quit Spacemux".into()
-            },
+            title: if is_zh { "退出 Spacemux".into() } else { "Quit Spacemux".into() },
             subtitle: if is_zh {
                 "停止后台热键与桌面会话引擎".into()
             } else {
                 "Stop background hotkey & desktop session engine".into()
             },
             badge: "\u{2318}Q".into(),
-            app_path: None,
+            icon: PaletteIcon::Command,
+            slot_num: 0,
             can_delete: false,
             is_destructive: false,
             action: PaletteAction::QuitApp,
@@ -547,12 +610,6 @@ fn strip_cmd_prefix<'a>(input: &'a str, prefixes: &[&str]) -> Option<&'a str> {
         }
     }
     None
-}
-
-fn primary_app_path(snap: &LayoutSnapshot) -> Option<String> {
-    snap.windows
-        .iter()
-        .find_map(|w| w.path.clone().filter(|p| !p.is_empty()))
 }
 
 #[cfg(test)]
@@ -588,22 +645,35 @@ mod tests {
     }
 
     #[test]
-    fn reminder_prefix_creates_live_reminder_action() {
-        let rows = build_palette_rows(&[], "r 明天下午3点开会", true);
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].action, PaletteAction::AddReminder("明天下午3点开会".into()));
-        assert!(rows[0].title.contains("开会"));
+    fn reminder_mode_is_clean_without_prefix() {
+        let empty = build_palette_rows_for_mode(&[], PaletteMode::Reminder, "", true, "\u{2303}\u{2325}\u{2318}", true);
+        assert!(empty.is_empty());
+
+        let typed = build_palette_rows_for_mode(
+            &[],
+            PaletteMode::Reminder,
+            "明天下午3点开会 #工作",
+            true,
+            "\u{2303}\u{2325}\u{2318}",
+            true,
+        );
+        assert_eq!(typed.len(), 1);
+        assert_eq!(typed[0].action, PaletteAction::AddReminder("明天下午3点开会 #工作".into()));
+        assert_eq!(typed[0].icon, PaletteIcon::Reminder);
+        assert!(typed[0].title.contains("开会"));
     }
 
     #[test]
-    fn session_rows_are_deletable_and_localized() {
+    fn empty_normal_palette_is_decluttered() {
         let layouts = vec![sample_layout("Base", Some(1))];
         let zh_rows = build_palette_rows_i18n(&layouts, "", true, "\u{2303}\u{2325}\u{2318}", true);
+        // Only 1 session + 1 SaveInteractive row — zero clutter rows
+        assert_eq!(zh_rows.len(), 2);
         assert!(zh_rows[0].can_delete);
-        assert!(!zh_rows[0].is_destructive);
-        assert!(zh_rows[0].subtitle.contains("个窗口"));
+        assert_eq!(zh_rows[0].icon, PaletteIcon::Session);
+        assert_eq!(zh_rows[1].action, PaletteAction::SaveInteractive);
 
-        let del_rows = build_palette_rows_i18n(&layouts, "del ", true, "\u{2303}\u{2325}\u{2318}", true);
+        let del_rows = build_palette_rows_for_mode(&layouts, PaletteMode::Delete, "", true, "\u{2303}\u{2325}\u{2318}", true);
         assert_eq!(del_rows.len(), 1);
         assert!(del_rows[0].can_delete);
         assert!(del_rows[0].is_destructive);

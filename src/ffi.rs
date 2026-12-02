@@ -74,7 +74,8 @@ pub struct CPaletteItem {
     pub title: *const c_char,
     pub subtitle: *const c_char,
     pub badge: *const c_char,
-    pub app_path: *const c_char,
+    pub icon_kind: c_int,
+    pub slot_num: c_int,
     pub can_delete: c_int,
     pub is_destructive: c_int,
 }
@@ -153,9 +154,9 @@ impl Default for CSettingsModel {
 
 pub type HotkeyCallback = extern "C" fn(hotkey_id: c_uint);
 pub type LeftOptCallback = extern "C" fn(space_index_1based: c_int);
-pub type PaletteQueryCallback = extern "C" fn(query: *const c_char);
+pub type PaletteQueryCallback = extern "C" fn(mode: c_int, query: *const c_char);
 pub type PaletteSelectCallback = extern "C" fn(row_index: c_int, cmd_held: c_int, alt_held: c_int);
-pub type PaletteDeleteCallback = extern "C" fn(row_index: c_int, current_query: *const c_char);
+pub type PaletteDeleteCallback = extern "C" fn(mode: c_int, row_index: c_int, current_query: *const c_char);
 pub type UrlActionCallback = extern "C" fn(url_str: *const c_char);
 pub type MenuActionCallback = extern "C" fn(action_id: c_int, slot_or_idx: c_int);
 pub type SettingsSaveCallback = extern "C" fn(model: *const CSettingsModel);
@@ -206,7 +207,7 @@ extern "C" {
     pub fn ss_prompt_save_dialog(summary_body: *const c_char, is_zh: c_int, out_name: *mut c_char, max_len: c_int) -> c_int;
     pub fn ss_set_ui_language(is_zh: c_int);
     pub fn ss_open_palette();
-    pub fn ss_open_palette_with_query(initial_query: *const c_char);
+    pub fn ss_open_palette_mode(mode: c_int, initial_query: *const c_char);
     pub fn ss_close_palette();
     pub fn ss_set_palette_items(items: *const CPaletteItem, count: c_int, preferred_row: c_int);
 

@@ -66,7 +66,8 @@ typedef struct {
     const char *title;
     const char *subtitle;
     const char *badge;
-    const char *app_path;
+    int32_t icon_kind;
+    int32_t slot_num;
     int32_t can_delete;
     int32_t is_destructive;
 } CPaletteItem;
@@ -121,9 +122,9 @@ typedef struct {
 
 typedef void (*HotkeyCallback)(uint32_t hotkey_id);
 typedef void (*LeftOptCallback)(int32_t space_index_1based);
-typedef void (*PaletteQueryCallback)(const char *query);
+typedef void (*PaletteQueryCallback)(int32_t mode, const char *query);
 typedef void (*PaletteSelectCallback)(int32_t row_index, int32_t cmd_held, int32_t alt_held);
-typedef void (*PaletteDeleteCallback)(int32_t row_index, const char *current_query);
+typedef void (*PaletteDeleteCallback)(int32_t mode, int32_t row_index, const char *current_query);
 typedef void (*UrlActionCallback)(const char *url_str);
 typedef void (*MenuActionCallback)(int32_t action_id, int32_t slot_or_idx);
 typedef void (*SettingsSaveCallback)(const CSettingsModel *model);
@@ -173,7 +174,7 @@ void ss_show_toast(const char *message, double duration_sec);
 int32_t ss_prompt_save_dialog(const char *summary_body, int32_t is_zh, char *out_name, int32_t max_len);
 void ss_set_ui_language(int32_t is_zh);
 void ss_open_palette(void);
-void ss_open_palette_with_query(const char *initial_query);
+void ss_open_palette_mode(int32_t mode, const char *initial_query);
 void ss_close_palette(void);
 void ss_set_palette_items(const CPaletteItem *items, int32_t count, int32_t preferred_row);
 
