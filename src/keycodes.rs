@@ -1,8 +1,58 @@
+pub const CANONICAL_MODIFIERS: &[&str] = &["cmd", "alt", "ctrl", "shift"];
+
+pub const CANONICAL_KEYS: &[&str] = &[
+    "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o", "p", "q", "r", "s",
+    "t", "u", "v", "w", "x", "y", "z", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "left",
+    "right", "up", "down", "return", "space", "tab", "delete", "escape", "-", "=", "[", "]", "\\",
+    ";", "'", ",", ".", "/", "`", "f1", "f2", "f3", "f4", "f5", "f6", "f7", "f8", "f9", "f10",
+    "f11", "f12",
+];
+
 // Carbon modifier masks (Events.h)
 pub const CMD_KEY: u32 = 1 << 8;     // 0x0100
 pub const SHIFT_KEY: u32 = 1 << 9;   // 0x0200
 pub const OPTION_KEY: u32 = 1 << 11; // 0x0800
 pub const CONTROL_KEY: u32 = 1 << 12;// 0x1000
+
+pub fn is_valid_modifier(m: &str) -> bool {
+    matches!(
+        m.trim().to_lowercase().as_str(),
+        "cmd"
+            | "command"
+            | "super"
+            | "\u{2318}"
+            | "alt"
+            | "opt"
+            | "option"
+            | "\u{2325}"
+            | "ctrl"
+            | "control"
+            | "\u{2303}"
+            | "shift"
+            | "\u{21e7}"
+    )
+}
+
+pub fn validate_combo(spec: &[String]) -> Result<(), String> {
+    if spec.is_empty() {
+        return Err("hotkey combo cannot be empty".into());
+    }
+    let mods = &spec[..spec.len() - 1];
+    for m in mods {
+        if !is_valid_modifier(m) {
+            return Err(format!(
+                "invalid modifier {:?}; valid modifiers: {}",
+                m,
+                CANONICAL_MODIFIERS.join(", ")
+            ));
+        }
+    }
+    let key = spec.last().unwrap();
+    if mac_keycode(key).is_none() {
+        return Err(format!("unknown key {:?}", key));
+    }
+    Ok(())
+}
 
 pub fn parse_carbon_mods(mods: &[String]) -> u32 {
     let mut mask = 0u32;
@@ -189,5 +239,19 @@ mod tests {
     fn pretty_mods_formats_modifier_slice_cleanly() {
         let mods = vec!["ctrl".to_string(), "alt".to_string(), "cmd".to_string()];
         assert_eq!(pretty_mods(&mods), "\u{2303}\u{2325}\u{2318}");
+    }
+
+    #[test]
+    fn canonical_modifiers_and_keys_are_all_valid() {
+        for m in CANONICAL_MODIFIERS {
+            assert!(is_valid_modifier(m), "invalid canonical modifier: {}", m);
+            assert_ne!(parse_carbon_mods(&[(*m).to_string()]), 0);
+        }
+        for k in CANONICAL_KEYS {
+            assert!(mac_keycode(k).is_some(), "missing keycode for {}", k);
+        }
+        assert!(validate_combo(&["ctrl".into(), "alt".into(), "cmd".into(), "escape".into()]).is_ok());
+        assert!(validate_combo(&["meta".into(), "w".into()]).is_err());
+        assert!(validate_combo(&["cmd".into(), "nonexistent".into()]).is_err());
     }
 }

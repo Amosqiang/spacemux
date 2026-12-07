@@ -30,6 +30,7 @@ extern CGError SLSGetConnectionPSN(int cid, ProcessSerialNumber *psn);
 extern CGError SLSSpaceSetFrontPSN(int cid, uint64_t sid, ProcessSerialNumber *psn);
 extern AXError _AXUIElementGetWindow(AXUIElementRef element, CGWindowID *out_wid);
 extern void CoreDockSendNotification(CFStringRef notification, void *unknown);
+extern Boolean CoreDockGetAutoHideEnabled(void);
 
 typedef void (*BridgedPerformFn)(id operation);
 typedef void (*LegacyMoveFn)(int cid, CFArrayRef window_list, uint64_t sid);
@@ -196,6 +197,26 @@ static uint64_t primary_space_for_window(uint32_t wid) {
 // ============================================================================
 // Displays, Spaces & Windows Enumeration
 // ============================================================================
+static BOOL is_stage_manager_strip_pinned(void) {
+    Boolean ok = false;
+    Boolean enabled = CFPreferencesGetAppBooleanValue(CFSTR("GloballyEnabled"), CFSTR("com.apple.WindowManager"), &ok);
+    if (!ok || !enabled) return NO;
+    Boolean autoHideOk = false;
+    Boolean autoHide = CFPreferencesGetAppBooleanValue(CFSTR("AutoHide"), CFSTR("com.apple.WindowManager"), &autoHideOk);
+    return !(autoHideOk && autoHide);
+}
+
+static NSRect usable_cocoa_rect_for_screen(NSScreen *scr) {
+    if (!scr) return NSMakeRect(0, 0, 1440, 900);
+    NSRect full = scr.frame;
+    NSRect vis = scr.visibleFrame;
+    if (CoreDockGetAutoHideEnabled() && !is_stage_manager_strip_pinned()) {
+        CGFloat top_inset = MAX(0.0, NSMaxY(full) - NSMaxY(vis));
+        return NSMakeRect(full.origin.x, full.origin.y, full.size.width, MAX(1.0, full.size.height - top_inset));
+    }
+    return vis;
+}
+
 static CGRect cocoa_to_cg_rect(NSRect r, CGFloat primary_h) {
     return CGRectMake(r.origin.x, primary_h - (r.origin.y + r.size.height), r.size.width, r.size.height);
 }
@@ -226,7 +247,7 @@ int32_t ss_list_displays_and_spaces(CDisplaySpaceInfo *out_buf, int32_t max_coun
             }
             copy_nsstring(uuid_str, info->display_uuid, sizeof(info->display_uuid));
 
-            CGRect vis = cocoa_to_cg_rect(scr.visibleFrame, primary_h);
+            CGRect vis = cocoa_to_cg_rect(usable_cocoa_rect_for_screen(scr), primary_h);
             CGRect full = cocoa_to_cg_rect(scr.frame, primary_h);
             info->frame_x = vis.origin.x;
             info->frame_y = vis.origin.y;
@@ -808,12 +829,12 @@ int32_t ss_get_focused_window(CFocusedWindowInfo *out) {
         NSArray<NSScreen *> *screens = [NSScreen screens];
         if (screens.count == 0) return 0;
         CGFloat primary_h = screens[0].frame.size.height;
-        CGRect best_vis = cocoa_to_cg_rect(screens[0].visibleFrame, primary_h);
+        CGRect best_vis = cocoa_to_cg_rect(usable_cocoa_rect_for_screen(screens[0]), primary_h);
         CGPoint center = CGPointMake(pt.x + sz.width * 0.5, pt.y + sz.height * 0.5);
         for (NSScreen *s in screens) {
             CGRect full = cocoa_to_cg_rect(s.frame, primary_h);
             if (CGRectContainsPoint(full, center)) {
-                best_vis = cocoa_to_cg_rect(s.visibleFrame, primary_h);
+                best_vis = cocoa_to_cg_rect(usable_cocoa_rect_for_screen(s), primary_h);
                 break;
             }
         }
@@ -1594,7 +1615,7 @@ void ss_show_toast(const char *message, double duration_sec) {
         [g_toast_label sizeToFit];
         CGFloat w = MIN(660.0, MAX(220.0, g_toast_label.frame.size.width + 44.0));
         NSScreen *scr = [NSScreen mainScreen] ?: [NSScreen screens].firstObject;
-        NSRect sf = scr ? scr.visibleFrame : NSMakeRect(0, 0, 1440, 900);
+        NSRect sf = usable_cocoa_rect_for_screen(scr);
         NSRect frame = NSMakeRect(round(sf.origin.x + (sf.size.width - w) * 0.5), round(sf.origin.y + 64.0), w, 42.0);
         [g_toast_panel setFrame:frame display:YES];
         g_toast_panel.contentView.frame = NSMakeRect(0, 0, w, 42.0);
@@ -1892,7 +1913,7 @@ static const CGFloat kPalFooterH = 30.0;
     CGFloat totalH = kPalHeaderH + listH + footerH;
 
     NSScreen *scr = [NSScreen mainScreen] ?: [NSScreen screens].firstObject;
-    NSRect sf = scr ? scr.visibleFrame : NSMakeRect(0, 0, 1440, 900);
+    NSRect sf = usable_cocoa_rect_for_screen(scr);
     if (_anchorTopY <= 10.0) {
         _anchorTopY = round(sf.origin.y + sf.size.height * 0.76);
     }
@@ -1939,7 +1960,7 @@ static const CGFloat kPalFooterH = 30.0;
 - (void)showInMode:(int32_t)mode withQuery:(NSString *)initialQuery {
     _mode = mode;
     NSScreen *scr = [NSScreen mainScreen] ?: [NSScreen screens].firstObject;
-    NSRect sf = scr ? scr.visibleFrame : NSMakeRect(0, 0, 1440, 900);
+    NSRect sf = usable_cocoa_rect_for_screen(scr);
     _anchorTopY = round(sf.origin.y + sf.size.height * 0.76);
 
     [self applyHeaderAndFooterForMode:mode isZh:(g_ui_is_zh != 0)];

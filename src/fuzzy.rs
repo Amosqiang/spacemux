@@ -386,7 +386,7 @@ pub fn build_palette_rows_for_mode(
         }
     }
 
-    rows.sort_by(|a, b| b.score.cmp(&a.score));
+    rows.sort_by_key(|a| std::cmp::Reverse(a.score));
 
     // When query is empty: show ONLY saved sessions + 1 clean "Save Current Desktop" row!
     if q.is_empty() {
@@ -678,5 +678,12 @@ mod tests {
         assert!(del_rows[0].can_delete);
         assert!(del_rows[0].is_destructive);
         assert_eq!(del_rows[0].action, PaletteAction::DeleteDirect("Base".into()));
+
+        for is_zh in [true, false] {
+            for mode in [PaletteMode::Normal, PaletteMode::Delete, PaletteMode::Reminder] {
+                let rows = build_palette_rows_for_mode(&layouts, mode, "b", true, "\u{2303}\u{2325}\u{2318}", is_zh);
+                assert!(rows.iter().all(|r| !r.title.is_empty()));
+            }
+        }
     }
 }

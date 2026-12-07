@@ -313,9 +313,9 @@ pub fn summarize_snapshot_i18n(snap: &LayoutSnapshot, one_line: bool, is_zh: boo
             .then_with(|| a.z_index.cmp(&b.z_index))
     });
 
+    type SpaceAppGroup = (Vec<String>, HashMap<String, usize>);
     let mut distinct_displays: HashSet<usize> = HashSet::new();
-    let mut groups: BTreeMap<(usize, usize), (Vec<String>, HashMap<String, usize>)> =
-        BTreeMap::new();
+    let mut groups: BTreeMap<(usize, usize), SpaceAppGroup> = BTreeMap::new();
 
     for w in sorted {
         let di = w.display_index.max(1);
@@ -451,6 +451,7 @@ mod tests {
         let (s1_again, over3) = store.upsert("base", snap.clone(), 9).unwrap();
         assert_eq!(s1_again, Some(1));
         assert!(over3);
+        assert_eq!(store.find_by_name("BASE").unwrap().name, "base");
 
         let _ = store.upsert("Research", snap, 9).unwrap();
         let backups: Vec<_> = fs::read_dir(store.backup_dir()).unwrap().collect();

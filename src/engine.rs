@@ -356,8 +356,12 @@ pub fn restore_snapshot(layout: &LayoutSnapshot, cfg: &Config, config_dir: &Path
         target_displays.entry(d.index).or_insert_with(|| d.clone());
     }
 
+type RankedWindow = (WindowEntry, (usize, usize));
+type AppWindowGroup = (String, Option<String>, String, Vec<RankedWindow>);
+type PidWindowGroup = (i32, Vec<RankedWindow>);
+
     // Group target entries by bundle_id while keeping each entry's (z_index, slice_idx) rank
-    let mut app_groups: Vec<(String, Option<String>, String, Vec<(WindowEntry, (usize, usize))>)> = Vec::new();
+    let mut app_groups: Vec<AppWindowGroup> = Vec::new();
     let mut group_idx: HashMap<String, usize> = HashMap::new();
     let mut keep_bundles: HashSet<String> = HashSet::new();
 
@@ -386,7 +390,7 @@ pub fn restore_snapshot(layout: &LayoutSnapshot, cfg: &Config, config_dir: &Path
     }
 
     // Phase 1: Ensure all required apps are running & have enough windows
-    let mut pids_by_group: Vec<(i32, Vec<(WindowEntry, (usize, usize))>)> = Vec::new();
+    let mut pids_by_group: Vec<PidWindowGroup> = Vec::new();
     for (bid, path, label, rows) in app_groups {
         let c_bid = CString::new(bid.as_str()).unwrap_or_default();
         let c_path = CString::new(path.as_deref().unwrap_or("")).unwrap_or_default();
@@ -608,7 +612,7 @@ pub fn restore_snapshot(layout: &LayoutSnapshot, cfg: &Config, config_dir: &Path
     for sid in space_order {
         if let Some(wins) = by_space.get_mut(&sid) {
             // Sort back-to-front (highest z_rank bottom window first, z_index=0 topmost window LAST)
-            wins.sort_by(|a, b| b.z_rank.cmp(&a.z_rank));
+            wins.sort_by_key(|a| std::cmp::Reverse(a.z_rank));
             if sid == landing_sid {
                 // Only dispatch off-Space windows onto landing_sid here; Phase 5 performs final Z-order stack after landing
                 for w in wins.iter() {
@@ -736,4 +740,18 @@ pub fn interactive_save_prompt(snap: &LayoutSnapshot, is_zh: bool) -> Option<Str
     }
     let name = c_buf_to_string(&buf).trim().to_string();
     if name.is_empty() { None } else { Some(name) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn live_display_frames_stay_within_full_bounds() {
+        for d in read_live_displays() {
+            assert!(d.frame.w > 0.0 && d.frame.h > 0.0);
+            assert!(d.frame.x >= d.full_frame.x);
+            assert!(d.frame.x + d.frame.w <= d.full_frame.x + d.full_frame.w + 1.0);
+        }
+    }
 }

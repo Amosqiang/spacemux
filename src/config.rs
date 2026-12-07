@@ -1,3 +1,4 @@
+use crate::keycodes::{is_valid_modifier, validate_combo};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -6,19 +7,14 @@ fn default_true() -> bool {
     true
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum UiLanguage {
     #[serde(alias = "cn", alias = "zh-cn", alias = "chinese")]
+    #[default]
     Zh,
     #[serde(alias = "english")]
     En,
-}
-
-impl Default for UiLanguage {
-    fn default() -> Self {
-        Self::Zh
-    }
 }
 
 impl UiLanguage {
@@ -27,18 +23,13 @@ impl UiLanguage {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum OtherAppsAction {
+    #[default]
     Quit,
     Hide,
     None,
-}
-
-impl Default for OtherAppsAction {
-    fn default() -> Self {
-        Self::Quit
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -342,6 +333,71 @@ impl Config {
         fs::rename(&tmp, &path).map_err(|e| e.to_string())?;
         Ok(())
     }
+
+    pub fn validate(&self) -> Result<(), Vec<String>> {
+        let mut errors = Vec::new();
+        if !(1..=9).contains(&self.hotkeys.max_slots) {
+            errors.push(format!(
+                "hotkeys.max_slots must be in 1..=9, got {}",
+                self.hotkeys.max_slots
+            ));
+        }
+        if !(1..=9).contains(&self.left_opt_space_count) {
+            errors.push(format!(
+                "left_opt_space_count must be in 1..=9, got {}",
+                self.left_opt_space_count
+            ));
+        }
+        for m in &self.hotkeys.layout_mods {
+            if !is_valid_modifier(m) {
+                errors.push(format!("hotkeys.layout_mods contains invalid modifier {:?}", m));
+            }
+        }
+        for (name, combo) in [
+            ("hotkeys.palette", self.hotkeys.effective_palette()),
+            ("hotkeys.save", self.hotkeys.effective_save()),
+            ("hotkeys.delete", self.hotkeys.effective_delete()),
+            ("hotkeys.reload", self.hotkeys.effective_reload()),
+            ("hotkeys.reminder", self.hotkeys.effective_reminder()),
+            ("snap_keys.left_half", self.snap_keys.left_half.clone()),
+            ("snap_keys.right_half", self.snap_keys.right_half.clone()),
+            ("snap_keys.top_half", self.snap_keys.top_half.clone()),
+            ("snap_keys.bottom_half", self.snap_keys.bottom_half.clone()),
+            ("snap_keys.maximize", self.snap_keys.maximize.clone()),
+            ("snap_keys.toggle_third", self.snap_keys.toggle_third.clone()),
+            ("snap_keys.toggle_two_thirds", self.snap_keys.toggle_two_thirds.clone()),
+        ] {
+            if let Err(e) = validate_combo(&combo) {
+                errors.push(format!("{}: {}", name, e));
+            }
+        }
+        for (idx, ql) in self.quick_launch.iter().enumerate() {
+            if ql.enabled && !ql.keys.is_empty() {
+                if let Err(e) = validate_combo(&ql.keys) {
+                    errors.push(format!("quick_launch[{}].keys ({}): {}", idx, ql.name, e));
+                }
+            }
+        }
+        for (field, list) in [
+            ("keep_alive_apps", &self.keep_alive_apps),
+            ("ignore_on_capture", &self.ignore_on_capture),
+        ] {
+            for (idx, bid) in list.iter().enumerate() {
+                let valid = !bid.is_empty() && !bid.chars().any(|c| c.is_whitespace()) && bid.contains('.');
+                if !valid {
+                    errors.push(format!(
+                        "{}[{}] = {:?} is not a valid macOS Bundle ID",
+                        field, idx, bid
+                    ));
+                }
+            }
+        }
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(errors)
+        }
+    }
 }
 
 #[cfg(test)]
@@ -371,5 +427,26 @@ mod tests {
         let zh: Config = toml::from_str("language = \"zh-cn\"").unwrap();
         assert_eq!(zh.language, UiLanguage::Zh);
         assert!(zh.language.is_zh());
+    }
+
+    #[test]
+    fn default_config_and_template_validate() {
+        assert!(Config::default().validate().is_ok());
+        let parsed: Config = toml::from_str(default_config_template()).expect("valid TOML");
+        assert!(parsed.validate().is_ok());
+    }
+
+    #[test]
+    fn invalid_config_fields_fail_validation() {
+        let mut bad = Config::default();
+        bad.hotkeys.max_slots = 12;
+        bad.hotkeys.layout_mods = vec!["meta".into()];
+        bad.hotkeys.save = vec!["cmd".into(), "bogus_key".into()];
+        bad.keep_alive_apps.push("WeChat".into());
+        let errs = bad.validate().unwrap_err();
+        assert!(errs.iter().any(|e| e.contains("max_slots")));
+        assert!(errs.iter().any(|e| e.contains("layout_mods")));
+        assert!(errs.iter().any(|e| e.contains("hotkeys.save")));
+        assert!(errs.iter().any(|e| e.contains("keep_alive_apps")));
     }
 }

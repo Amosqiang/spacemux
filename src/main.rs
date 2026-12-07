@@ -21,13 +21,13 @@ use ffi::*;
 use fuzzy::{build_palette_rows_for_mode, PaletteAction, PaletteMode, PaletteRow};
 use keycodes::{
     combo_to_string, mac_keycode, parse_carbon_mods, parse_combo, pretty_combo, pretty_mods,
-    string_to_combo,
+    string_to_combo, CANONICAL_KEYS, CANONICAL_MODIFIERS,
 };
 use reminder::parse_reminder_input;
 use snap::{SnapAction, SnapState};
 use std::ffi::{CStr, CString};
 use std::os::raw::{c_char, c_int, c_uint};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -572,7 +572,7 @@ extern "C" fn on_hotkey(hotkey_id: c_uint) {
 }
 
 extern "C" fn on_left_opt(space_idx: c_int) {
-    if space_idx < 1 || space_idx > 9 {
+    if !(1..=9).contains(&space_idx) {
         return;
     }
     let ok = unsafe { ss_trigger_native_space_shortcut(space_idx) };
@@ -1010,32 +1010,19 @@ fn parse_flag_target<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
     }
 }
 
-fn print_ai_guide(dir: &PathBuf, store: &LayoutStore) {
+fn print_ai_guide(dir: &Path, store: &LayoutStore) {
     println!("# Spacemux AI Customization Guide (`spacemux ai`)");
     println!();
-    println!("Spacemux is \"tmux for macOS Desktops\". All settings live in one plain TOML file and hot-reload in 0ms.");
-    println!();
-    println!("## 1. File Paths on This Machine");
+    println!("## 1. File Paths");
     println!("- Config TOML : `{}`", dir.join("config.toml").display());
     println!("- Sessions JSON: `{}`", store.store_path().display());
-    println!("- Apply edits  : `spacemux reload` (or `open -g spacemux://reload`)");
+    println!("- Apply edits  : `spacemux reload`");
     println!();
-    println!("## 2. CLI Commands (tmux-compatible)");
-    println!("- `spacemux ls` / `spacemux list`                  : List saved desktop sessions");
-    println!("- `spacemux new -s <name>` / `spacemux save <name>`: Save or overwrite current desktop session (including Z-order)");
-    println!("- `spacemux attach -t <name|slot>` / `restore`     : Attach/restore a desktop session");
-    println!("- `spacemux kill-session -t <name>` / `delete`     : Delete a saved session");
-    println!("- `spacemux remind \"明天下午3点开会 #工作\"`        : Add directly to Apple Reminders via EventKit (<2ms)");
-    println!("- `spacemux settings` / `spacemux palette`         : Open Settings window or Session Palette");
-    println!("- `spacemux reload`                                : Hot-reload `~/.config/spacemux/config.toml`");
-    println!("- `spacemux doctor`                                : Check Accessibility, SkyLight, EventKit & Spaces");
+    println!("## 2. Valid Key Names (`keycodes.rs`)");
+    println!("- Modifiers: {}", CANONICAL_MODIFIERS.iter().map(|m| format!("`{}`", m)).collect::<Vec<_>>().join(", "));
+    println!("- Keys     : {}", CANONICAL_KEYS.iter().map(|k| format!("`{}`", k)).collect::<Vec<_>>().join(", "));
     println!();
-    println!("## 3. Valid Key Names for Hotkeys & Quick Launch");
-    println!("- Modifiers: `cmd`, `alt` (or `opt`), `ctrl`, `shift`");
-    println!("- Keys     : `a`..`z`, `0`..`9`, `left`, `right`, `up`, `down`, `return`, `space`, `tab`, `delete`, `-`, `=`, `[`, `]`, `\\`, `;`, `'`, `,`, `.`, `/`, `` ` ``, `f1`..`f12`");
-    println!("- Format   : Array of modifiers followed by key, e.g. `[\"alt\", \"cmd\", \"w\"]` or `[\"cmd\", \"l\"]`");
-    println!();
-    println!("## 4. Currently Running Regular Apps (Live Bundle IDs & Paths)");
+    println!("## 3. Running Regular Apps (Live Bundle IDs)");
     let mut running: Vec<CRunningAppInfo> = unsafe { vec![std::mem::zeroed(); 160] };
     let count = unsafe { ss_list_running_apps(running.as_mut_ptr(), running.len() as c_int) };
     let mut seen = std::collections::HashSet::new();
@@ -1052,7 +1039,7 @@ fn print_ai_guide(dir: &PathBuf, store: &LayoutStore) {
         println!("- `{}` | {} | `{}`", bid, name, path);
     }
     println!();
-    println!("## 5. Saved Sessions");
+    println!("## 4. Saved Sessions");
     let list = store.sorted_list();
     if list.is_empty() {
         println!("- (none yet)");
@@ -1063,7 +1050,7 @@ fn print_ai_guide(dir: &PathBuf, store: &LayoutStore) {
         }
     }
     println!();
-    println!("## 6. Annotated `config.toml` Reference Schema");
+    println!("## 5. `config.toml` Schema");
     println!("```toml");
     println!("{}", default_config_template().trim());
     println!("```");
@@ -1138,6 +1125,15 @@ fn run_cli(args: &[String]) -> i32 {
             println!("Quick Launch bindings   : {}", cfg.quick_launch.iter().filter(|q| q.enabled).count());
             for ql in cfg.quick_launch.iter().filter(|q| q.enabled) {
                 println!("  {} -> {} ({})", pretty_combo(&ql.keys), ql.name, ql.target);
+            }
+            match cfg.validate() {
+                Ok(()) => println!("Config validation       : OK"),
+                Err(errs) => {
+                    println!("Config validation       : {} warning(s)", errs.len());
+                    for e in errs {
+                        println!("  - {}", e);
+                    }
+                }
             }
             0
         }
