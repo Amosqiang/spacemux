@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. v0.4.3)"
+        description: "Release tag (e.g. v0.4.4)"
         required: true
-        default: "v0.4.3"
+        default: "v0.4.4"
 
 permissions:
   contents: write
@@ -54,6 +54,7 @@ jobs:
           fi
           VER="${RAW_TAG#v}"
           swift scripts/generate_icon.swift assets/AppIcon.icns
+          bash scripts/package.sh "$VER" arm64 target/aarch64-apple-darwin/release/spacemux
           bash scripts/package.sh "$VER" universal target/universal/spacemux
 
       - name: Publish / Update GitHub Release Assets
@@ -65,9 +66,19 @@ jobs:
             RAW_TAG="${{ inputs.tag }}"
           fi
           if gh release view "$RAW_TAG" >/dev/null 2>&1; then
-            gh release upload "$RAW_TAG" dist/Spacemux-*-universal.dmg dist/Spacemux-*-universal.zip dist/SHA256SUMS-universal.txt --clobber
+            gh release upload "$RAW_TAG" \
+              dist/Spacemux-*-arm64.dmg \
+              dist/Spacemux-*-arm64.zip \
+              dist/SHA256SUMS-arm64.txt \
+              dist/Spacemux-*-universal.dmg \
+              dist/Spacemux-*-universal.zip \
+              dist/SHA256SUMS-universal.txt \
+              --clobber
           else
             gh release create "$RAW_TAG" \
+              dist/Spacemux-*-arm64.dmg \
+              dist/Spacemux-*-arm64.zip \
+              dist/SHA256SUMS-arm64.txt \
               dist/Spacemux-*-universal.dmg \
               dist/Spacemux-*-universal.zip \
               dist/SHA256SUMS-universal.txt \

@@ -13,6 +13,7 @@
 #include <objc/runtime.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
 
 #include "mac_bridge.h"
 
@@ -43,6 +44,17 @@ typedef CFArrayRef (*SLSCopyWindowsWithOptionsAndTagsFn)(
     uint64_t *clear_tags
 );
 typedef CGError (*SLPSSetFrontProcessFn)(const ProcessSerialNumber *psn, uint32_t wid, uint32_t mode);
+typedef CGError (*SLSGetWindowTagsFn)(int cid, uint32_t wid, uint64_t *tags, int tag_size);
+
+static SLSGetWindowTagsFn resolve_sls_get_window_tags(void) {
+    static int looked = 0;
+    static SLSGetWindowTagsFn fn = NULL;
+    if (!looked) {
+        looked = 1;
+        fn = (SLSGetWindowTagsFn)dlsym(RTLD_DEFAULT, "SLSGetWindowTags");
+    }
+    return fn;
+}
 
 static SLSCopyWindowsWithOptionsAndTagsFn resolve_sls_copy_windows(void) {
     static int looked = 0;
@@ -210,6 +222,9 @@ static NSRect usable_cocoa_rect_for_screen(NSScreen *scr) {
     if (!scr) return NSMakeRect(0, 0, 1440, 900);
     NSRect full = scr.frame;
     NSRect vis = scr.visibleFrame;
+    if (vis.size.width <= 0.0 || vis.size.height <= 0.0) {
+        return full;
+    }
     if (CoreDockGetAutoHideEnabled() && !is_stage_manager_strip_pinned()) {
         CGFloat top_inset = MAX(0.0, NSMaxY(full) - NSMaxY(vis));
         return NSMakeRect(full.origin.x, full.origin.y, full.size.width, MAX(1.0, full.size.height - top_inset));
@@ -306,7 +321,11 @@ uint64_t ss_focused_space_id(void) {
     }
 }
 
-static NSDictionary<NSNumber *, NSString *> *ax_standard_windows_for_pid(pid_t pid, NSMutableSet<NSNumber *> *std_set) {
+static NSDictionary<NSNumber *, NSString *> *ax_standard_windows_for_pid(
+    pid_t pid,
+    NSMutableSet<NSNumber *> *std_set,
+    NSMutableDictionary<NSNumber *, NSString *> *docs_out
+) {
     NSMutableDictionary<NSNumber *, NSString *> *titles = [NSMutableDictionary dictionary];
     if (!AXIsProcessTrusted()) return titles;
     AXUIElementRef ax_app = AXUIElementCreateApplication(pid);
@@ -334,6 +353,40 @@ static NSDictionary<NSNumber *, NSString *> *ax_standard_windows_for_pid(pid_t p
                     NSString *t = CFBridgingRelease(title_ref);
                     if (t) titles[@(wid)] = t;
                 }
+                if (docs_out) {
+                    NSString *resolved_doc = nil;
+                    CFTypeRef doc_ref = NULL;
+                    if (AXUIElementCopyAttributeValue(w, kAXDocumentAttribute, &doc_ref) == kAXErrorSuccess && doc_ref) {
+                        if (CFGetTypeID(doc_ref) == CFStringGetTypeID()) {
+                            NSString *docStr = (__bridge NSString *)doc_ref;
+                            if ([docStr hasPrefix:@"file://"]) {
+                                resolved_doc = [NSURL URLWithString:docStr].path;
+                            } else if ([docStr hasPrefix:@"/"]) {
+                                resolved_doc = docStr;
+                            }
+                        }
+                        CFRelease(doc_ref);
+                    }
+                    if (!resolved_doc) {
+                        CFTypeRef proxy_ref = NULL;
+                        if (AXUIElementCopyAttributeValue(w, kAXProxyAttribute, &proxy_ref) == kAXErrorSuccess && proxy_ref) {
+                            CFTypeRef url_ref = NULL;
+                            if (AXUIElementCopyAttributeValue((AXUIElementRef)proxy_ref, kAXURLAttribute, &url_ref) == kAXErrorSuccess && url_ref) {
+                                if (CFGetTypeID(url_ref) == CFURLGetTypeID()) {
+                                    resolved_doc = [(__bridge NSURL *)url_ref path];
+                                } else if (CFGetTypeID(url_ref) == CFStringGetTypeID()) {
+                                    NSString *u = (__bridge NSString *)url_ref;
+                                    resolved_doc = [u hasPrefix:@"file://"] ? [NSURL URLWithString:u].path : u;
+                                }
+                                CFRelease(url_ref);
+                            }
+                            CFRelease(proxy_ref);
+                        }
+                    }
+                    if (resolved_doc.length > 0) {
+                        docs_out[@(wid)] = resolved_doc;
+                    }
+                }
             }
         }
     }
@@ -353,22 +406,37 @@ static void fill_c_window_info(
     BOOL ax_trusted,
     NSSet<NSNumber *> *active_spaces,
     NSMutableDictionary<NSNumber *, NSMutableSet<NSNumber *> *> *std_cache,
-    NSMutableDictionary<NSNumber *, NSDictionary<NSNumber *, NSString *> *> *titles_cache
+    NSMutableDictionary<NSNumber *, NSDictionary<NSNumber *, NSString *> *> *titles_cache,
+    NSMutableDictionary<NSNumber *, NSMutableDictionary<NSNumber *, NSString *> *> *docs_cache
 ) {
     int32_t is_std_on_cur = 1;
     NSString *win_title = w[(__bridge NSString *)kCGWindowName] ?: @"";
+    NSString *doc_path = @"";
 
     if (ax_trusted && [active_spaces containsObject:@(sid)]) {
         NSMutableSet<NSNumber *> *std_set = std_cache[@(pid)];
         NSDictionary<NSNumber *, NSString *> *t_map = titles_cache[@(pid)];
+        NSMutableDictionary<NSNumber *, NSString *> *d_map = docs_cache[@(pid)];
         if (!std_set) {
             std_set = [NSMutableSet set];
-            t_map = ax_standard_windows_for_pid(pid, std_set);
+            d_map = [NSMutableDictionary dictionary];
+            t_map = ax_standard_windows_for_pid(pid, std_set, d_map);
             std_cache[@(pid)] = std_set;
             titles_cache[@(pid)] = t_map;
+            docs_cache[@(pid)] = d_map;
         }
         is_std_on_cur = [std_set containsObject:@(wid)] ? 1 : 0;
         if (t_map[@(wid)]) win_title = t_map[@(wid)];
+        if (d_map[@(wid)]) doc_path = d_map[@(wid)];
+    }
+
+    int32_t is_sls_titled = 1;
+    SLSGetWindowTagsFn sls_tags = resolve_sls_get_window_tags();
+    if (sls_tags) {
+        uint64_t tags[2] = {0, 0};
+        if (sls_tags(cid, wid, tags, 64) == kCGErrorSuccess) {
+            is_sls_titled = ((tags[0] & 0x2000ULL) != 0) ? 1 : 0;
+        }
     }
 
     memset(dst, 0, sizeof(CWindowInfo));
@@ -381,11 +449,13 @@ static void fill_c_window_info(
     dst->space_id = sid;
     dst->is_fullscreen = (SLSSpaceGetType(cid, sid) == 4) ? 1 : 0;
     dst->is_ax_standard_on_current = is_std_on_cur;
+    dst->is_sls_titled = is_sls_titled;
 
     copy_nsstring(app.localizedName ?: @"", dst->app_name, sizeof(dst->app_name));
     copy_nsstring(app.bundleIdentifier ?: @"", dst->bundle_id, sizeof(dst->bundle_id));
     copy_nsstring(app.bundleURL.path ?: @"", dst->app_path, sizeof(dst->app_path));
     copy_nsstring(win_title, dst->title, sizeof(dst->title));
+    copy_nsstring(doc_path, dst->document_path, sizeof(dst->document_path));
 }
 
 int32_t ss_list_all_windows(CWindowInfo *out_buf, int32_t max_count) {
@@ -419,6 +489,7 @@ int32_t ss_list_all_windows(CWindowInfo *out_buf, int32_t max_count) {
 
         NSMutableDictionary<NSNumber *, NSDictionary<NSNumber *, NSString *> *> *titles_cache = [NSMutableDictionary dictionary];
         NSMutableDictionary<NSNumber *, NSMutableSet<NSNumber *> *> *std_cache = [NSMutableDictionary dictionary];
+        NSMutableDictionary<NSNumber *, NSMutableDictionary<NSNumber *, NSString *> *> *docs_cache = [NSMutableDictionary dictionary];
 
         CFArrayRef cg_list = CGWindowListCopyWindowInfo(kCGWindowListOptionAll, kCGNullWindowID);
         if (!cg_list) return 0;
@@ -433,7 +504,7 @@ int32_t ss_list_all_windows(CWindowInfo *out_buf, int32_t max_count) {
             if (wid == 0) continue;
             CGRect bounds = CGRectZero;
             CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)w[(__bridge NSString *)kCGWindowBounds], &bounds);
-            if (bounds.size.width < 220.0 || bounds.size.height < 150.0) continue;
+            if (bounds.size.width < 200.0 || bounds.size.height < 140.0) continue;
             cg_by_wid[@(wid)] = w;
         }
 
@@ -476,7 +547,8 @@ int32_t ss_list_all_windows(CWindowInfo *out_buf, int32_t max_count) {
                         ax_trusted,
                         active_spaces,
                         std_cache,
-                        titles_cache
+                        titles_cache,
+                        docs_cache
                     );
                     written++;
                 }
@@ -498,7 +570,7 @@ int32_t ss_list_all_windows(CWindowInfo *out_buf, int32_t max_count) {
 
             CGRect bounds = CGRectZero;
             CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)w[(__bridge NSString *)kCGWindowBounds], &bounds);
-            if (bounds.size.width < 220.0 || bounds.size.height < 150.0) continue;
+            if (bounds.size.width < 200.0 || bounds.size.height < 140.0) continue;
 
             uint64_t sid = primary_space_for_window(wid);
             if (sid == 0) continue;
@@ -515,7 +587,8 @@ int32_t ss_list_all_windows(CWindowInfo *out_buf, int32_t max_count) {
                 ax_trusted,
                 active_spaces,
                 std_cache,
-                titles_cache
+                titles_cache,
+                docs_cache
             );
             written++;
         }
@@ -785,6 +858,18 @@ static AXUIElementRef copy_ax_window_by_id(pid_t pid, uint32_t target_wid) {
     return matched;
 }
 
+static AXUIElementRef copy_ax_window_by_id_retry(pid_t pid, uint32_t target_wid, double max_wait_ms) {
+    AXUIElementRef matched = copy_ax_window_by_id(pid, target_wid);
+    if (matched || max_wait_ms <= 0.0) return matched;
+    uint64_t t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    while ((clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0) / 1e6 < max_wait_ms) {
+        usleep(15000);
+        matched = copy_ax_window_by_id(pid, target_wid);
+        if (matched) break;
+    }
+    return matched;
+}
+
 int32_t ss_get_focused_window(CFocusedWindowInfo *out) {
     if (!out) return 0;
     memset(out, 0, sizeof(CFocusedWindowInfo));
@@ -860,7 +945,7 @@ int32_t ss_set_window_frame_instant(int32_t pid, uint32_t win_id, double x, doub
     if (!ax_app) return 0;
     AXUIElementSetMessagingTimeout(ax_app, 0.15f);
 
-    AXUIElementRef ax_win = copy_ax_window_by_id(pid, win_id);
+    AXUIElementRef ax_win = copy_ax_window_by_id_retry(pid, win_id, 160.0);
     if (!ax_win) {
         CFRelease(ax_app);
         return 0;
@@ -909,7 +994,7 @@ int32_t ss_set_window_frame_instant(int32_t pid, uint32_t win_id, double x, doub
 }
 
 int32_t ss_set_window_fullscreen(int32_t pid, uint32_t win_id, int32_t fullscreen) {
-    AXUIElementRef ax_win = copy_ax_window_by_id(pid, win_id);
+    AXUIElementRef ax_win = copy_ax_window_by_id_retry(pid, win_id, 160.0);
     if (!ax_win) return 0;
     AXError err = AXUIElementSetAttributeValue(ax_win, CFSTR("AXFullScreen"), fullscreen ? kCFBooleanTrue : kCFBooleanFalse);
     CFRelease(ax_win);
@@ -938,7 +1023,7 @@ int32_t ss_focus_window(int32_t pid, uint32_t win_id) {
             [app activateWithOptions:NSApplicationActivateIgnoringOtherApps];
         }
 
-        AXUIElementRef ax_win = copy_ax_window_by_id(pid, win_id);
+        AXUIElementRef ax_win = copy_ax_window_by_id_retry(pid, win_id, 160.0);
         if (ax_win) {
             AXUIElementPerformAction(ax_win, kAXRaiseAction);
             AXUIElementSetAttributeValue(ax_win, kAXMainAttribute, kCFBooleanTrue);
@@ -956,7 +1041,7 @@ int32_t ss_focus_window(int32_t pid, uint32_t win_id) {
 }
 
 int32_t ss_close_window(int32_t pid, uint32_t win_id) {
-    AXUIElementRef ax_win = copy_ax_window_by_id(pid, win_id);
+    AXUIElementRef ax_win = copy_ax_window_by_id_retry(pid, win_id, 160.0);
     if (!ax_win) return 0;
     CFTypeRef close_btn = NULL;
     int32_t ok = 0;
@@ -970,12 +1055,13 @@ int32_t ss_close_window(int32_t pid, uint32_t win_id) {
     return ok;
 }
 
-int32_t ss_close_all_finder_windows(void) {
+int32_t ss_close_finder_windows_except(const uint32_t *keep_wids, int32_t keep_count) {
     @autoreleasepool {
         NSArray<NSRunningApplication *> *finders = [NSRunningApplication runningApplicationsWithBundleIdentifier:@"com.apple.finder"];
         if (finders.count == 0) return 0;
         AXUIElementRef ax_finder = AXUIElementCreateApplication(finders[0].processIdentifier);
         if (!ax_finder) return 0;
+        AXUIElementSetMessagingTimeout(ax_finder, 0.25f);
 
         int32_t closed = 0;
         CFTypeRef wins_ref = NULL;
@@ -983,6 +1069,18 @@ int32_t ss_close_all_finder_windows(void) {
             NSArray *wins = CFBridgingRelease(wins_ref);
             for (id item in wins) {
                 AXUIElementRef w = (__bridge AXUIElementRef)item;
+                CGWindowID wid = 0;
+                _AXUIElementGetWindow(w, &wid);
+                BOOL keep = NO;
+                if (keep_wids && keep_count > 0 && wid != 0) {
+                    for (int32_t i = 0; i < keep_count; i++) {
+                        if (keep_wids[i] == wid) {
+                            keep = YES;
+                            break;
+                        }
+                    }
+                }
+                if (keep) continue;
                 CFTypeRef close_btn = NULL;
                 if (AXUIElementCopyAttributeValue(w, kAXCloseButtonAttribute, &close_btn) == kAXErrorSuccess && close_btn) {
                     if (AXUIElementPerformAction((AXUIElementRef)close_btn, kAXPressAction) == kAXErrorSuccess) {
@@ -997,6 +1095,151 @@ int32_t ss_close_all_finder_windows(void) {
     }
 }
 
+int32_t ss_close_all_finder_windows(void) {
+    return ss_close_finder_windows_except(NULL, 0);
+}
+
+static NSString *escape_applescript_string(NSString *s) {
+    NSString *out = [s stringByReplacingOccurrencesOfString:@"\\" withString:@"\\\\"];
+    return [out stringByReplacingOccurrencesOfString:@"\"" withString:@"\\\""];
+}
+
+int32_t ss_query_finder_window_targets(
+    uint32_t *out_wids,
+    double *out_rects4,
+    char *out_paths,
+    int32_t path_stride,
+    char *out_titles,
+    int32_t title_stride,
+    int32_t max_count
+) {
+    if (max_count <= 0) return 0;
+    @autoreleasepool {
+        NSArray<NSRunningApplication *> *finders = [NSRunningApplication runningApplicationsWithBundleIdentifier:@"com.apple.finder"];
+        if (finders.count == 0) return 0;
+
+        NSString *src =
+            @"tell application \"Finder\"\n"
+            @"  set outList to {}\n"
+            @"  repeat with w in every Finder window\n"
+            @"    set wid to id of w\n"
+            @"    set b to bounds of w\n"
+            @"    set wname to name of w\n"
+            @"    set tpath to \"\"\n"
+            @"    try\n"
+            @"      set tpath to POSIX path of (target of w as alias)\n"
+            @"    end try\n"
+            @"    set end of outList to {wid, item 1 of b, item 2 of b, item 3 of b, item 4 of b, tpath, wname}\n"
+            @"  end repeat\n"
+            @"  return outList\n"
+            @"end tell";
+
+        NSAppleScript *script = [[NSAppleScript alloc] initWithSource:src];
+        NSDictionary *err = nil;
+        NSAppleEventDescriptor *res = [script executeAndReturnError:&err];
+        if (err || !res) {
+            return -1;
+        }
+
+        NSInteger n = res.numberOfItems;
+        int32_t written = 0;
+        for (NSInteger i = 1; i <= n && written < max_count; i++) {
+            NSAppleEventDescriptor *row = [res descriptorAtIndex:i];
+            if (!row || row.numberOfItems < 7) continue;
+
+            uint32_t wid = (uint32_t)[[row descriptorAtIndex:1] int32Value];
+            double l = (double)[[row descriptorAtIndex:2] int32Value];
+            double t = (double)[[row descriptorAtIndex:3] int32Value];
+            double r = (double)[[row descriptorAtIndex:4] int32Value];
+            double b = (double)[[row descriptorAtIndex:5] int32Value];
+            NSString *path = [[row descriptorAtIndex:6] stringValue] ?: @"";
+            NSString *title = [[row descriptorAtIndex:7] stringValue] ?: @"";
+
+            if (out_wids) out_wids[written] = wid;
+            if (out_rects4) {
+                out_rects4[written * 4 + 0] = l;
+                out_rects4[written * 4 + 1] = t;
+                out_rects4[written * 4 + 2] = MAX(0.0, r - l);
+                out_rects4[written * 4 + 3] = MAX(0.0, b - t);
+            }
+            if (out_paths && path_stride > 0) {
+                copy_nsstring(path, out_paths + (written * path_stride), (size_t)path_stride);
+            }
+            if (out_titles && title_stride > 0) {
+                copy_nsstring(title, out_titles + (written * title_stride), (size_t)title_stride);
+            }
+            written++;
+        }
+        return written;
+    }
+}
+
+static uint32_t find_finder_window_on_space(pid_t finder_pid, uint64_t space_id);
+
+int32_t ss_open_finder_window(const char *folder_path) {
+    @autoreleasepool {
+        NSString *raw = folder_path ? [NSString stringWithUTF8String:folder_path] : @"";
+        NSString *expanded = raw.length > 0 ? [raw stringByExpandingTildeInPath] : @"";
+        BOOL isDir = NO;
+        BOOL hasValidDir = expanded.length > 0 &&
+            [[NSFileManager defaultManager] fileExistsAtPath:expanded isDirectory:&isDir] && isDir;
+
+        NSString *src = hasValidDir
+            ? [NSString stringWithFormat:@"tell application \"Finder\" to make new Finder window to (POSIX file \"%@\")", escape_applescript_string(expanded)]
+            : @"tell application \"Finder\" to make new Finder window";
+
+        NSAppleScript *script = [[NSAppleScript alloc] initWithSource:src];
+        NSDictionary *err = nil;
+        NSAppleEventDescriptor *res = [script executeAndReturnError:&err];
+        if (!err && res) {
+            return 1;
+        }
+
+        // Fallback if Automation permission for Finder is denied
+        if (hasValidDir) {
+            if ([[NSWorkspace sharedWorkspace] openURL:[NSURL fileURLWithPath:expanded]]) {
+                return 1;
+            }
+        }
+        NSArray<NSRunningApplication *> *finders = [NSRunningApplication runningApplicationsWithBundleIdentifier:@"com.apple.finder"];
+        if (finders.count > 0) {
+            pid_t fpid = finders[0].processIdentifier;
+            if (find_finder_window_on_space(fpid, 0) == 0) {
+                return ss_reopen_running_app("com.apple.finder", "");
+            }
+            return ss_create_new_window_for_pid(fpid);
+        }
+        return ss_launch_or_unhide_app("com.apple.finder", "") > 0 ? 1 : 0;
+    }
+}
+
+int32_t ss_set_finder_window_target(uint32_t win_id, const char *folder_path) {
+    if (win_id == 0 || !folder_path || folder_path[0] == '\0') return 0;
+    @autoreleasepool {
+        NSString *raw = [NSString stringWithUTF8String:folder_path];
+        NSString *expanded = [raw stringByExpandingTildeInPath];
+        BOOL isDir = NO;
+        if (![[NSFileManager defaultManager] fileExistsAtPath:expanded isDirectory:&isDir] || !isDir) {
+            return 0;
+        }
+        NSString *src = [NSString stringWithFormat:
+            @"tell application \"Finder\"\n"
+            @"  try\n"
+            @"    set target of Finder window id %u to (POSIX file \"%@\")\n"
+            @"    return true\n"
+            @"  on error\n"
+            @"    return false\n"
+            @"  end try\n"
+            @"end tell",
+            win_id, escape_applescript_string(expanded)];
+        NSAppleScript *script = [[NSAppleScript alloc] initWithSource:src];
+        NSDictionary *err = nil;
+        NSAppleEventDescriptor *res = [script executeAndReturnError:&err];
+        if (err || !res) return 0;
+        return [res booleanValue] ? 1 : 0;
+    }
+}
+
 int32_t ss_launch_or_unhide_app(const char *bundle_id, const char *app_path) {
     @autoreleasepool {
         NSString *bid = bundle_id ? [NSString stringWithUTF8String:bundle_id] : @"";
@@ -1006,7 +1249,14 @@ int32_t ss_launch_or_unhide_app(const char *bundle_id, const char *app_path) {
             NSArray<NSRunningApplication *> *running = [NSRunningApplication runningApplicationsWithBundleIdentifier:bid];
             if (running.count > 0) {
                 NSRunningApplication *app = running[0];
-                if (app.isHidden) [app unhide];
+                if (app.isHidden) {
+                    [app unhide];
+                    uint64_t t_unhide = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+                    while (app.isHidden && (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t_unhide) / 1e6 < 350.0) {
+                        CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.015, true);
+                    }
+                    pump_runloop_ms(30.0);
+                }
                 return app.processIdentifier;
             }
         }
@@ -1153,6 +1403,103 @@ void ss_send_cmd_n_to_pid(int32_t pid) {
     }
     if (down) CFRelease(down);
     if (up) CFRelease(up);
+}
+
+static BOOL press_menu_cmd_n_in_element(AXUIElementRef menu_elem, int depth) {
+    if (!menu_elem || depth < 0) return NO;
+    CFTypeRef kids_ref = NULL;
+    if (AXUIElementCopyAttributeValue(menu_elem, kAXChildrenAttribute, &kids_ref) != kAXErrorSuccess || !kids_ref) {
+        return NO;
+    }
+    NSArray *kids = CFBridgingRelease(kids_ref);
+    for (id item in kids) {
+        AXUIElementRef child = (__bridge AXUIElementRef)item;
+        CFTypeRef cmd_char_ref = NULL;
+        if (AXUIElementCopyAttributeValue(child, CFSTR("AXMenuItemCmdChar"), &cmd_char_ref) == kAXErrorSuccess && cmd_char_ref) {
+            NSString *ch = CFBridgingRelease(cmd_char_ref);
+            if ([ch caseInsensitiveCompare:@"N"] == NSOrderedSame) {
+                int mods = 0;
+                CFTypeRef mod_ref = NULL;
+                if (AXUIElementCopyAttributeValue(child, CFSTR("AXMenuItemCmdModifiers"), &mod_ref) == kAXErrorSuccess && mod_ref) {
+                    if (CFGetTypeID(mod_ref) == CFNumberGetTypeID()) {
+                        CFNumberGetValue((CFNumberRef)mod_ref, kCFNumberIntType, &mods);
+                    }
+                    CFRelease(mod_ref);
+                }
+                BOOL enabled = YES;
+                CFTypeRef en_ref = NULL;
+                if (AXUIElementCopyAttributeValue(child, kAXEnabledAttribute, &en_ref) == kAXErrorSuccess && en_ref) {
+                    if (CFGetTypeID(en_ref) == CFBooleanGetTypeID()) {
+                        enabled = CFBooleanGetValue((CFBooleanRef)en_ref);
+                    }
+                    CFRelease(en_ref);
+                }
+                if (mods == 0 && enabled) {
+                    if (AXUIElementPerformAction(child, kAXPressAction) == kAXErrorSuccess) {
+                        return YES;
+                    }
+                }
+            }
+        }
+        if (depth > 0 && press_menu_cmd_n_in_element(child, depth - 1)) {
+            return YES;
+        }
+    }
+    return NO;
+}
+
+int32_t ss_create_new_window_for_pid(int32_t pid) {
+    if (pid <= 0) return 0;
+    @autoreleasepool {
+        if (AXIsProcessTrusted()) {
+            AXUIElementRef ax_app = AXUIElementCreateApplication(pid);
+            if (ax_app) {
+                AXUIElementSetMessagingTimeout(ax_app, 0.25f);
+                CFTypeRef mb_ref = NULL;
+                if (AXUIElementCopyAttributeValue(ax_app, kAXMenuBarAttribute, &mb_ref) == kAXErrorSuccess && mb_ref) {
+                    CFTypeRef top_ref = NULL;
+                    if (AXUIElementCopyAttributeValue((AXUIElementRef)mb_ref, kAXChildrenAttribute, &top_ref) == kAXErrorSuccess && top_ref) {
+                        NSArray *tops = CFBridgingRelease(top_ref);
+                        NSUInteger limit = MIN(tops.count, (NSUInteger)4);
+                        for (NSUInteger i = 1; i < limit; i++) {
+                            if (press_menu_cmd_n_in_element((__bridge AXUIElementRef)tops[i], 2)) {
+                                CFRelease(mb_ref);
+                                CFRelease(ax_app);
+                                return 1;
+                            }
+                        }
+                    }
+                    CFRelease(mb_ref);
+                }
+                CFRelease(ax_app);
+            }
+        }
+
+        NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+        if (app) {
+            [app activateWithOptions:NSApplicationActivateIgnoringOtherApps];
+            pump_runloop_ms(35.0);
+        }
+        ss_send_cmd_n_to_pid(pid);
+        return 1;
+    }
+}
+
+int32_t ss_pid_has_any_ax_window(int32_t pid) {
+    if (pid <= 0 || !AXIsProcessTrusted()) return 0;
+    @autoreleasepool {
+        AXUIElementRef ax_app = AXUIElementCreateApplication(pid);
+        if (!ax_app) return 0;
+        AXUIElementSetMessagingTimeout(ax_app, 0.12f);
+        CFTypeRef wins_ref = NULL;
+        int32_t has = 0;
+        if (AXUIElementCopyAttributeValue(ax_app, kAXWindowsAttribute, &wins_ref) == kAXErrorSuccess && wins_ref) {
+            NSArray *wins = CFBridgingRelease(wins_ref);
+            if (wins.count > 0) has = 1;
+        }
+        CFRelease(ax_app);
+        return has;
+    }
 }
 
 void ss_hide_or_quit_app(int32_t pid, int32_t quit) {

@@ -32,10 +32,12 @@ typedef struct {
     uint64_t space_id;
     int32_t is_fullscreen;
     int32_t is_ax_standard_on_current;
+    int32_t is_sls_titled;
     char app_name[128];
     char bundle_id[160];
     char app_path[384];
     char title[256];
+    char document_path[384];
 } CWindowInfo;
 
 typedef struct {
@@ -152,6 +154,20 @@ int32_t ss_set_window_fullscreen(int32_t pid, uint32_t win_id, int32_t fullscree
 int32_t ss_focus_window(int32_t pid, uint32_t win_id);
 int32_t ss_close_window(int32_t pid, uint32_t win_id);
 int32_t ss_close_all_finder_windows(void);
+int32_t ss_query_finder_window_targets(
+    uint32_t *out_wids,
+    double *out_rects4,
+    char *out_paths,
+    int32_t path_stride,
+    char *out_titles,
+    int32_t title_stride,
+    int32_t max_count
+);
+int32_t ss_open_finder_window(const char *folder_path);
+int32_t ss_set_finder_window_target(uint32_t win_id, const char *folder_path);
+int32_t ss_close_finder_windows_except(const uint32_t *keep_wids, int32_t keep_count);
+int32_t ss_create_new_window_for_pid(int32_t pid);
+int32_t ss_pid_has_any_ax_window(int32_t pid);
 
 int32_t ss_launch_or_unhide_app(const char *bundle_id, const char *app_path);
 int32_t ss_reopen_running_app(const char *bundle_id, const char *app_path);

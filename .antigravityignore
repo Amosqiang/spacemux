@@ -1,0 +1,59 @@
+# Version control & IDE metadata
+.git/
+.antigravity/
+.DS_Store
+
+# Dependencies & virtual environments
+node_modules/
+bower_components/
+venv/
+.venv/
+env/
+__pycache__/
+.pytest_cache/
+*.pyc
+
+# Build & framework outputs
+dist/
+build/
+out/
+bin/
+.next/
+.nuxt/
+.cache/
+.turbo/
+*.o
+*.out
+target/
+
+# Token-heavy lockfiles
+package-lock.json
+yarn.lock
+pnpm-lock.yaml
+poetry.lock
+uv.lock
+Cargo.lock
+
+# Logs, temp files & archives
+*.log
+npm-debug.log*
+*.tmp
+*.zip
+*.tar.gz
+*.dmg
+
+# Heavy media & binary assets
+*.mp4
+*.mov
+*.mkv
+*.avi
+*.mp3
+*.wav
+*.png
+*.jpg
+*.jpeg
+*.webp
+*.gif
+*.psd
+*.pdf
+*.icns

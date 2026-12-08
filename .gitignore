@@ -1,5 +1,6 @@
 /target/
 /dist/
 /assets/AppIcon.icns
+.antigravity/
 .DS_Store
 *.swp

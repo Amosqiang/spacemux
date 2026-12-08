@@ -187,9 +187,7 @@ impl Default for Config {
             ignore_on_capture: vec![
                 "com.apple.ActivityMonitor".into(),
                 "com.apple.systempreferences".into(),
-                "com.apple.Preview".into(),
                 "com.apple.Console".into(),
-                "com.apple.QuickTimePlayerX".into(),
                 "com.apple.screencaptureui".into(),
                 "com.apple.archiveutility".into(),
             ],
@@ -270,9 +268,7 @@ keep_alive_apps = [
 ignore_on_capture = [
   "com.apple.ActivityMonitor",
   "com.apple.systempreferences",
-  "com.apple.Preview",
   "com.apple.Console",
-  "com.apple.QuickTimePlayerX",
   "com.apple.screencaptureui",
   "com.apple.archiveutility",
 ]

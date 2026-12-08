@@ -35,10 +35,12 @@ pub struct CWindowInfo {
     pub space_id: c_ulonglong,
     pub is_fullscreen: c_int,
     pub is_ax_standard_on_current: c_int,
+    pub is_sls_titled: c_int,
     pub app_name: [c_char; 128],
     pub bundle_id: [c_char; 160],
     pub app_path: [c_char; 384],
     pub title: [c_char; 256],
+    pub document_path: [c_char; 384],
 }
 
 #[repr(C)]
@@ -185,11 +187,27 @@ extern "C" {
     pub fn ss_set_window_fullscreen(pid: c_int, win_id: c_uint, fullscreen: c_int) -> c_int;
     pub fn ss_focus_window(pid: c_int, win_id: c_uint) -> c_int;
     pub fn ss_close_window(pid: c_int, win_id: c_uint) -> c_int;
+    #[allow(dead_code)]
     pub fn ss_close_all_finder_windows() -> c_int;
+    pub fn ss_query_finder_window_targets(
+        out_wids: *mut c_uint,
+        out_rects4: *mut c_double,
+        out_paths: *mut c_char,
+        path_stride: c_int,
+        out_titles: *mut c_char,
+        title_stride: c_int,
+        max_count: c_int,
+    ) -> c_int;
+    pub fn ss_open_finder_window(folder_path: *const c_char) -> c_int;
+    pub fn ss_set_finder_window_target(win_id: c_uint, folder_path: *const c_char) -> c_int;
+    pub fn ss_close_finder_windows_except(keep_wids: *const c_uint, keep_count: c_int) -> c_int;
+    pub fn ss_create_new_window_for_pid(pid: c_int) -> c_int;
+    pub fn ss_pid_has_any_ax_window(pid: c_int) -> c_int;
 
     pub fn ss_launch_or_unhide_app(bundle_id: *const c_char, app_path: *const c_char) -> c_int;
     pub fn ss_reopen_running_app(bundle_id: *const c_char, app_path: *const c_char) -> c_int;
     pub fn ss_unminimize_windows_for_pid(pid: c_int, max_count: c_int) -> c_int;
+    #[allow(dead_code)]
     pub fn ss_send_cmd_n_to_pid(pid: c_int);
     pub fn ss_hide_or_quit_app(pid: c_int, quit: c_int);
     pub fn ss_trigger_quick_launch(target: *const c_char) -> c_int;

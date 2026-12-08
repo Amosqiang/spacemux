@@ -35,6 +35,8 @@ pub struct WindowEntry {
     pub path: Option<String>,
     #[serde(default)]
     pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
     #[serde(default = "default_one")]
     pub display_index: usize,
     #[serde(default = "default_one")]
@@ -468,6 +470,7 @@ mod tests {
             bundle_id: format!("test.{}", app),
             path: None,
             title: String::new(),
+            target: None,
             display_index: 1,
             space_index: 3,
             z_index: z,
@@ -502,6 +505,7 @@ mod tests {
             bundle_id: format!("test.{}", app),
             path: None,
             title: String::new(),
+            target: None,
             display_index: 1,
             space_index: sp,
             z_index: z,
