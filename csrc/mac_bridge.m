@@ -31,7 +31,18 @@ extern CGError SLSGetConnectionPSN(int cid, ProcessSerialNumber *psn);
 extern CGError SLSSpaceSetFrontPSN(int cid, uint64_t sid, ProcessSerialNumber *psn);
 extern AXError _AXUIElementGetWindow(AXUIElementRef element, CGWindowID *out_wid);
 extern void CoreDockSendNotification(CFStringRef notification, void *unknown);
-extern Boolean CoreDockGetAutoHideEnabled(void);
+
+typedef Boolean (*CoreDockGetAutoHideEnabledFn)(void);
+static BOOL is_dock_autohide_enabled(void) {
+    static int looked = 0;
+    static CoreDockGetAutoHideEnabledFn fn = NULL;
+    if (!looked) {
+        looked = 1;
+        fn = (CoreDockGetAutoHideEnabledFn)dlsym(RTLD_DEFAULT, "CoreDockGetAutoHideEnabled");
+    }
+    if (fn) return fn() ? YES : NO;
+    return CFPreferencesGetAppBooleanValue(CFSTR("autohide"), CFSTR("com.apple.dock"), NULL) ? YES : NO;
+}
 
 typedef void (*BridgedPerformFn)(id operation);
 typedef void (*LegacyMoveFn)(int cid, CFArrayRef window_list, uint64_t sid);
@@ -225,7 +236,7 @@ static NSRect usable_cocoa_rect_for_screen(NSScreen *scr) {
     if (vis.size.width <= 0.0 || vis.size.height <= 0.0) {
         return full;
     }
-    if (CoreDockGetAutoHideEnabled() && !is_stage_manager_strip_pinned()) {
+    if (is_dock_autohide_enabled() && !is_stage_manager_strip_pinned()) {
         CGFloat top_inset = MAX(0.0, NSMaxY(full) - NSMaxY(vis));
         return NSMakeRect(full.origin.x, full.origin.y, full.size.width, MAX(1.0, full.size.height - top_inset));
     }
