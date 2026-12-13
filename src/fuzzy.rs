@@ -33,6 +33,7 @@ pub enum PaletteIcon {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PaletteAction {
     RestoreLayout(String),
+    SwitchPrevious,
     SaveDirect(String),
     SaveInteractive,
     DeleteDirect(String),
@@ -293,6 +294,28 @@ pub fn build_palette_rows_for_mode(
             }];
         }
         return vec![build_reminder_preview_row(body, is_zh)];
+    }
+
+    if ql == "last" || ql == "prev" || ql == "undo" || ql == "返回" || ql == "上一个" {
+        return vec![PaletteRow {
+            title: if is_zh {
+                "切回上一个桌面状态（撤销上次切换）".into()
+            } else {
+                "Switch Back to Previous Desktop (Undo Last Attach)".into()
+            },
+            subtitle: if is_zh {
+                "类似 tmux switch-client -l · 恢复上次切换前自动保存的桌面快照".into()
+            } else {
+                "Like tmux switch-client -l · restore the auto-captured pre-attach desktop".into()
+            },
+            badge: "\u{21a9}".into(),
+            icon: PaletteIcon::Command,
+            slot_num: 0,
+            can_delete: false,
+            is_destructive: false,
+            action: PaletteAction::SwitchPrevious,
+            score: 1000,
+        }];
     }
 
     if let Some(rest) = strip_cmd_prefix(q, &["save ", "new ", "s ", "保存 ", "新建 "]) {

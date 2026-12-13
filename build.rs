@@ -1,9 +1,25 @@
 fn main() {
-    println!("cargo:rerun-if-changed=csrc/mac_bridge.h");
-    println!("cargo:rerun-if-changed=csrc/mac_bridge.m");
+    let sources = [
+        "csrc/sls_spaces.m",
+        "csrc/ax_window.m",
+        "csrc/app_launcher.m",
+        "csrc/hotkeys.m",
+        "csrc/ui_palette.m",
+        "csrc/ui_settings.m",
+        "csrc/ui_menubar.m",
+    ];
 
-    cc::Build::new()
-        .file("csrc/mac_bridge.m")
+    println!("cargo:rerun-if-changed=csrc/mac_bridge.h");
+    println!("cargo:rerun-if-changed=csrc/bridge_internal.h");
+    for src in &sources {
+        println!("cargo:rerun-if-changed={}", src);
+    }
+
+    let mut build = cc::Build::new();
+    for src in &sources {
+        build.file(src);
+    }
+    build
         .flag("-fobjc-arc")
         .flag("-O3")
         .flag("-Wno-deprecated-declarations")

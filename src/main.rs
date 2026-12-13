@@ -57,6 +57,7 @@ struct AppRuntime {
     palette_mode: PaletteMode,
     last_palette_query: String,
     menu_visible: bool,
+    last_snapshot: Option<store::LayoutSnapshot>,
 }
 
 static RUNTIME: OnceLock<Mutex<AppRuntime>> = OnceLock::new();
@@ -162,8 +163,8 @@ fn refresh_menu_bar(rt: &AppRuntime) {
     }
 }
 
-fn build_c_settings_model(rt: &AppRuntime) -> CSettingsModel {
-    let mut m = CSettingsModel::default();
+fn build_c_settings_model(rt: &AppRuntime) -> Box<CSettingsModel> {
+    let mut m = Box::new(CSettingsModel::default());
     let is_zh = rt.cfg.language.is_zh();
     m.language = if is_zh { 0 } else { 1 };
     m.auto_launch = if rt.cfg.auto_launch { 1 } else { 0 };
@@ -235,12 +236,12 @@ fn build_c_settings_model(rt: &AppRuntime) -> CSettingsModel {
 
 fn refresh_settings_sessions(rt: &AppRuntime) {
     let model = build_c_settings_model(rt);
-    unsafe { ss_refresh_settings_sessions(&model) };
+    unsafe { ss_refresh_settings_sessions(&*model) };
 }
 
 fn do_open_settings() {
     if let Some(model) = with_runtime(|rt| build_c_settings_model(rt)) {
-        unsafe { ss_open_settings(&model) };
+        unsafe { ss_open_settings(&*model) };
     }
 }
 
@@ -419,27 +420,40 @@ fn do_restore_layout(layout: store::LayoutSnapshot) {
         },
         1.0,
     );
-    let res = restore_snapshot(&layout, &cfg, &dir);
-    RESTORE_BUSY.store(false, Ordering::SeqCst);
 
-    match res {
-        Ok(ms) => show_toast(
-            &if zh {
-                format!("\u{2713} 已切换到「{}」· {} ms", layout.name, ms)
-            } else {
-                format!("\u{2713} \"{}\" · {} ms", layout.name, ms)
-            },
-            1.8,
-        ),
-        Err(e) => show_toast(
-            &if zh {
-                format!("恢复失败: {}", e)
-            } else {
-                format!("Restore error: {}", e)
-            },
-            3.0,
-        ),
-    }
+    // Run restore on a background thread so AppKit main RunLoop, Toast rendering,
+    // and global input remain 100% responsive with zero re-entrancy.
+    std::thread::spawn(move || {
+        // Auto-capture pre-attach desktop state for instant `last` / undo toggle
+        if let Ok(mut prev) = capture_snapshot(&cfg) {
+            prev.name = if zh { "上一个桌面".into() } else { "Previous Desktop".into() };
+            with_runtime(|rt| {
+                rt.last_snapshot = Some(prev);
+            });
+        }
+
+        let res = restore_snapshot(&layout, &cfg, &dir);
+        RESTORE_BUSY.store(false, Ordering::SeqCst);
+
+        match res {
+            Ok(ms) => show_toast(
+                &if zh {
+                    format!("\u{2713} 已切换到「{}」· {} ms", layout.name, ms)
+                } else {
+                    format!("\u{2713} \"{}\" · {} ms", layout.name, ms)
+                },
+                1.8,
+            ),
+            Err(e) => show_toast(
+                &if zh {
+                    format!("恢复失败: {}", e)
+                } else {
+                    format!("Restore error: {}", e)
+                },
+                3.0,
+            ),
+        }
+    });
 }
 
 fn do_delete_session_by_name(name: &str) -> Option<(String, bool)> {
@@ -658,6 +672,22 @@ extern "C" fn on_palette_select(row_idx: c_int, cmd_held: c_int, alt_held: c_int
                 do_restore_layout(layout);
             }
         }
+        PaletteAction::SwitchPrevious => {
+            let prev = with_runtime(|rt| rt.last_snapshot.clone()).flatten();
+            if let Some(layout) = prev {
+                do_restore_layout(layout);
+            } else {
+                let zh = is_zh_ui();
+                show_toast(
+                    if zh {
+                        "暂无可切回的上一个桌面状态"
+                    } else {
+                        "No previous desktop state to switch back to yet"
+                    },
+                    2.0,
+                );
+            }
+        }
         PaletteAction::SaveDirect(name) => do_save_by_name(&name),
         PaletteAction::SaveInteractive => do_save_interactive(),
         PaletteAction::DeleteDirect(name) => {
@@ -747,6 +777,12 @@ extern "C" fn on_url(url_ptr: *const c_char) {
                 do_save_by_name(name);
             } else {
                 do_save_interactive();
+            }
+        }
+        "last" | "prev" | "undo" => {
+            let prev = with_runtime(|rt| rt.last_snapshot.clone()).flatten();
+            if let Some(layout) = prev {
+                do_restore_layout(layout);
             }
         }
         "restore" | "attach" => {
@@ -879,7 +915,7 @@ extern "C" fn on_settings_save(model_ptr: *const CSettingsModel) {
     if model_ptr.is_null() {
         return;
     }
-    let m = unsafe { *model_ptr };
+    let m = unsafe { &*model_ptr };
     let zh = with_runtime(|rt| {
         rt.cfg.language = if m.language == 0 { UiLanguage::Zh } else { UiLanguage::En };
         rt.cfg.auto_launch = m.auto_launch != 0;
@@ -1350,6 +1386,7 @@ fn main() {
         palette_mode: PaletteMode::Normal,
         last_palette_query: String::new(),
         menu_visible,
+        last_snapshot: None,
     };
 
     let _ = RUNTIME.set(Mutex::new(rt));

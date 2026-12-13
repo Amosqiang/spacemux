@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::PathBuf;
+use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, Default)]
@@ -21,6 +22,8 @@ pub struct DisplayRecord {
     #[serde(default)]
     pub space_ids: Vec<u64>,
     pub space_count: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_space_index: Option<usize>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -118,11 +121,16 @@ impl Default for LayoutStoreData {
 pub struct LayoutStore {
     dir: PathBuf,
     max_backups: usize,
+    cache: Mutex<Option<(Option<SystemTime>, LayoutStoreData)>>,
 }
 
 impl LayoutStore {
     pub fn new(dir: PathBuf, max_backups: usize) -> Self {
-        Self { dir, max_backups }
+        Self {
+            dir,
+            max_backups,
+            cache: Mutex::new(None),
+        }
     }
 
     pub fn store_path(&self) -> PathBuf {
@@ -135,8 +143,18 @@ impl LayoutStore {
 
     pub fn load(&self) -> LayoutStoreData {
         let path = self.store_path();
-        if !path.exists() {
+        let disk_mtime = fs::metadata(&path).and_then(|m| m.modified()).ok();
+        if let Ok(guard) = self.cache.lock() {
+            if let Some((cached_mtime, ref cached_data)) = *guard {
+                if cached_mtime == disk_mtime && disk_mtime.is_some() {
+                    return cached_data.clone();
+                }
+            }
+        }
+
+        let loaded = if !path.exists() {
             // Seamless non-destructive migration from SpaceSnap or legacy Hammerspoon layouts
+            let mut migrated = None;
             if self.dir == crate::config::default_config_dir()
                 && std::env::var("SPACEMUX_CONFIG_DIR").is_err()
             {
@@ -151,19 +169,27 @@ impl LayoutStore {
                                 if let Ok(parsed) = serde_json::from_str::<LayoutStoreData>(&raw) {
                                     let _ = fs::create_dir_all(&self.dir);
                                     let _ = fs::write(&path, &raw);
-                                    return parsed;
+                                    migrated = Some(parsed);
+                                    break;
                                 }
                             }
                         }
                     }
                 }
             }
-            return LayoutStoreData::default();
+            migrated.unwrap_or_default()
+        } else {
+            fs::read_to_string(&path)
+                .ok()
+                .and_then(|s| serde_json::from_str(&s).ok())
+                .unwrap_or_default()
+        };
+
+        let new_mtime = fs::metadata(&path).and_then(|m| m.modified()).ok();
+        if let Ok(mut guard) = self.cache.lock() {
+            *guard = Some((new_mtime, loaded.clone()));
         }
-        fs::read_to_string(&path)
-            .ok()
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_default()
+        loaded
     }
 
     fn backup_existing(&self) {
@@ -209,6 +235,10 @@ impl LayoutStore {
         let tmp = self.store_path().with_extension("json.tmp");
         fs::write(&tmp, json).map_err(|e| e.to_string())?;
         fs::rename(&tmp, self.store_path()).map_err(|e| e.to_string())?;
+        let new_mtime = fs::metadata(self.store_path()).and_then(|m| m.modified()).ok();
+        if let Ok(mut guard) = self.cache.lock() {
+            *guard = Some((new_mtime, data));
+        }
         Ok(())
     }
 
@@ -418,9 +448,23 @@ pub fn now_compact_stamp() -> String {
 pub fn now_iso_utc() -> String {
     let secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
+        .map(|d| d.as_secs() as libc::time_t)
         .unwrap_or(0);
-    format!("{}Z", secs)
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    let ok = unsafe { !libc::gmtime_r(&secs, &mut tm).is_null() };
+    if ok {
+        format!(
+            "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z",
+            tm.tm_year + 1900,
+            tm.tm_mon + 1,
+            tm.tm_mday,
+            tm.tm_hour,
+            tm.tm_min,
+            tm.tm_sec
+        )
+    } else {
+        format!("{}Z", secs)
+    }
 }
 
 #[cfg(test)]
@@ -528,5 +572,17 @@ mod tests {
         assert!(one.contains("\u{2605} 桌面 3: Antigravity \u{203a} TRAE CN"));
         let multi = summarize_snapshot_i18n(&snap, false, true);
         assert!(multi.contains("\u{2605} 桌面 3（恢复后停留 · 顶→底）: [顶] Antigravity \u{203a} TRAE CN"));
+    }
+
+    #[test]
+    fn now_iso_utc_is_valid_iso8601() {
+        let s = now_iso_utc();
+        assert_eq!(s.len(), 20);
+        assert_eq!(&s[4..5], "-");
+        assert_eq!(&s[7..8], "-");
+        assert_eq!(&s[10..11], "T");
+        assert_eq!(&s[13..14], ":");
+        assert_eq!(&s[16..17], ":");
+        assert!(s.ends_with('Z'));
     }
 }

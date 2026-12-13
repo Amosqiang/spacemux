@@ -1,4 +1,4 @@
-use crate::config::{Config, OtherAppsAction};
+use crate::config::{Config, ExtraWindowsAction, OtherAppsAction};
 use crate::ffi::*;
 use crate::snap::{SnapAction, SnapState};
 use crate::store::{
@@ -66,6 +66,7 @@ struct PlacedWin {
     vis_sid: u64,
     z_rank: (usize, usize),
     fullscreen: bool,
+    was_in_place: bool,
 }
 
 pub fn append_log(dir: &Path, msg: &str) {
@@ -73,7 +74,8 @@ pub fn append_log(dir: &Path, msg: &str) {
     let log_path = dir.join("spacemux.log");
     if let Ok(meta) = fs::metadata(&log_path) {
         if meta.len() > 350_000 {
-            let _ = fs::remove_file(&log_path);
+            let rotated = dir.join("spacemux.log.1");
+            let _ = fs::rename(&log_path, &rotated);
         }
     }
     if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(log_path) {
@@ -138,8 +140,18 @@ pub fn read_live_displays() -> Vec<LiveDisplay> {
 }
 
 pub fn read_live_windows() -> Vec<LiveWindow> {
+    read_live_windows_ex(true)
+}
+
+pub fn read_live_windows_ex(include_ax_docs: bool) -> Vec<LiveWindow> {
     let mut raw: Vec<CWindowInfo> = unsafe { vec![std::mem::zeroed(); 256] };
-    let n = unsafe { ss_list_all_windows(raw.as_mut_ptr(), raw.len() as i32) };
+    let n = unsafe {
+        ss_list_all_windows_ex(
+            raw.as_mut_ptr(),
+            raw.len() as i32,
+            if include_ax_docs { 1 } else { 0 },
+        )
+    };
     if n <= 0 {
         return Vec::new();
     }
@@ -166,6 +178,35 @@ pub fn read_live_windows() -> Vec<LiveWindow> {
             document_path: c_buf_to_string(&w.document_path),
         })
         .collect()
+}
+
+fn rects_close(a: Rect, b: Rect, tol: f64) -> bool {
+    (a.x - b.x).abs() <= tol
+        && (a.y - b.y).abs() <= tol
+        && (a.w - b.w).abs() <= tol
+        && (a.h - b.h).abs() <= tol
+}
+
+fn space_z_order_already_matches(
+    wins_back_to_front: &[PlacedWin],
+    initial_front_to_back: &HashMap<u64, Vec<u32>>,
+    sid: u64,
+) -> bool {
+    if !wins_back_to_front.iter().all(|w| w.was_in_place) {
+        return false;
+    }
+    let Some(actual) = initial_front_to_back.get(&sid) else {
+        return false;
+    };
+    // Desired front-to-back order is reverse of wins_back_to_front
+    let desired_set: HashSet<u32> = wins_back_to_front.iter().map(|w| w.win_id).collect();
+    let actual_filtered: Vec<u32> = actual
+        .iter()
+        .copied()
+        .filter(|wid| desired_set.contains(wid))
+        .collect();
+    let desired_f2b: Vec<u32> = wins_back_to_front.iter().rev().map(|w| w.win_id).collect();
+    actual_filtered == desired_f2b
 }
 
 fn relative_frame(abs: Rect, sf: Rect) -> Rect {
@@ -289,12 +330,18 @@ pub fn capture_snapshot(cfg: &Config) -> Result<LayoutSnapshot, String> {
         for (si, &sid) in d.space_ids.iter().enumerate() {
             space_place.insert(sid, (d.index, si + 1, d.frame));
         }
+        let active_space_index = d
+            .space_ids
+            .iter()
+            .position(|&sid| sid == d.current_space_id)
+            .map(|i| i + 1);
         display_records.push(DisplayRecord {
             index: d.index,
             uuid: d.uuid.clone(),
             frame: d.frame,
             space_ids: d.space_ids.clone(),
             space_count: d.space_ids.len(),
+            active_space_index,
         });
     }
 
@@ -515,6 +562,94 @@ fn window_match_score(
         + space_penalty
 }
 
+/// Exact O(N^3) Hungarian (Kuhn-Munkres) minimum-cost bipartite matching for rectangular matrices.
+/// Returns for each row `r` the matched column `Option<usize>` (if `r < cols` or optimal assignment exists).
+fn solve_min_cost_matching(cost: &[Vec<f64>]) -> Vec<Option<usize>> {
+    let n_rows = cost.len();
+    if n_rows == 0 {
+        return Vec::new();
+    }
+    let n_cols = cost[0].len();
+    if n_cols == 0 {
+        return vec![None; n_rows];
+    }
+
+    // Pad to square dimension m = max(n_rows, n_cols) with 0-cost dummy entries
+    // so both n_rows <= n_cols and n_rows > n_cols are handled cleanly.
+    let m = n_rows.max(n_cols);
+    let max_real = cost
+        .iter()
+        .flat_map(|r| r.iter().copied())
+        .fold(0.0f64, f64::max);
+    let dummy_cost = max_real + 1e6;
+
+    // 1-indexed classic Jonker-Volgenant / Hungarian implementation
+    let mut u = vec![0.0f64; m + 1];
+    let mut v = vec![0.0f64; m + 1];
+    let mut p = vec![0usize; m + 1];
+    let mut way = vec![0usize; m + 1];
+
+    for i in 1..=m {
+        p[0] = i;
+        let mut j0 = 0usize;
+        let mut minv = vec![f64::INFINITY; m + 1];
+        let mut used = vec![false; m + 1];
+
+        loop {
+            used[j0] = true;
+            let i0 = p[j0];
+            let mut delta = f64::INFINITY;
+            let mut j1 = 0usize;
+            for j in 1..=m {
+                if !used[j] {
+                    let cij = if i0 <= n_rows && j <= n_cols {
+                        cost[i0 - 1][j - 1]
+                    } else {
+                        dummy_cost
+                    };
+                    let cur = cij - u[i0] - v[j];
+                    if cur < minv[j] {
+                        minv[j] = cur;
+                        way[j] = j0;
+                    }
+                    if minv[j] < delta {
+                        delta = minv[j];
+                        j1 = j;
+                    }
+                }
+            }
+            for j in 0..=m {
+                if used[j] {
+                    u[p[j]] += delta;
+                    v[j] -= delta;
+                } else {
+                    minv[j] -= delta;
+                }
+            }
+            j0 = j1;
+            if p[j0] == 0 {
+                break;
+            }
+        }
+        loop {
+            let j1 = way[j0];
+            p[j0] = p[j1];
+            j0 = j1;
+            if j0 == 0 {
+                break;
+            }
+        }
+    }
+
+    let mut row_to_col = vec![None; n_rows];
+    for j in 1..=n_cols {
+        if p[j] >= 1 && p[j] <= n_rows {
+            row_to_col[p[j] - 1] = Some(j - 1);
+        }
+    }
+    row_to_col
+}
+
 fn assign_windows_to_rows(
     rows: &[RankedWindow],
     app_wins: &[LiveWindow],
@@ -575,23 +710,31 @@ fn assign_windows_to_rows(
         }
     }
 
-    // Pass 2: closest pre-pull geometry + Space affinity
-    for (i, (row, _)) in rows.iter().enumerate() {
-        if assigned[i].is_some() {
-            continue;
+    // Pass 2: Globally optimal minimum-cost bipartite matching (Hungarian algorithm)
+    // across all remaining unmatched rows and remaining unmatched live windows!
+    let rem_rows: Vec<usize> = (0..rows.len()).filter(|&i| assigned[i].is_none()).collect();
+    let rem_wins: Vec<&LiveWindow> = app_wins
+        .iter()
+        .filter(|w| !used_ids.contains(&w.win_id))
+        .collect();
+
+    if !rem_rows.is_empty() && !rem_wins.is_empty() {
+        let mut cost = vec![vec![0.0f64; rem_wins.len()]; rem_rows.len()];
+        for (ri, &row_idx) in rem_rows.iter().enumerate() {
+            let (row, _) = &rows[row_idx];
+            let (disp, target_sid) = row_target(row);
+            for (ci, win) in rem_wins.iter().enumerate() {
+                cost[ri][ci] = window_match_score(win, row, disp, target_sid, orig_state);
+            }
         }
-        let (disp, target_sid) = row_target(row);
-        if let Some(best) = app_wins
-            .iter()
-            .filter(|w| !used_ids.contains(&w.win_id))
-            .min_by(|a, b| {
-                let sa = window_match_score(a, row, disp, target_sid, orig_state);
-                let sb = window_match_score(b, row, disp, target_sid, orig_state);
-                sa.partial_cmp(&sb).unwrap_or(std::cmp::Ordering::Equal)
-            })
-        {
-            used_ids.insert(best.win_id);
-            assigned[i] = Some(best.clone());
+        let matching = solve_min_cost_matching(&cost);
+        for (ri, col_opt) in matching.into_iter().enumerate() {
+            if let Some(ci) = col_opt {
+                let row_idx = rem_rows[ri];
+                let win = rem_wins[ci];
+                used_ids.insert(win.win_id);
+                assigned[row_idx] = Some(win.clone());
+            }
         }
     }
 
@@ -658,101 +801,109 @@ pub fn restore_snapshot(layout: &LayoutSnapshot, cfg: &Config, config_dir: &Path
         }
     }
 
-    // Phase 1: Ensure all required apps are running & have enough windows
-    let mut pids_by_group: Vec<PidWindowGroup> = Vec::new();
+    // Phase 1: Parallel launch/unhide of all required apps, then ensure enough windows per app
+    let mut launched_pids: Vec<i32> = vec![-1; app_groups.len()];
+    thread::scope(|scope| {
+        let mut handles = Vec::with_capacity(app_groups.len());
+        for (bid, path, _, _) in &app_groups {
+            let bid_s = bid.as_str();
+            let path_s = path.as_deref().unwrap_or("");
+            handles.push(scope.spawn(move || {
+                let c_bid = CString::new(bid_s).unwrap_or_default();
+                let c_path = CString::new(path_s).unwrap_or_default();
+                unsafe { ss_launch_or_unhide_app(c_bid.as_ptr(), c_path.as_ptr()) }
+            }));
+        }
+        for (i, h) in handles.into_iter().enumerate() {
+            launched_pids[i] = h.join().unwrap_or(-1);
+        }
+    });
+
+    // Single initial window snapshot (no AX docs needed here) to count existing windows per PID
     let initial_spaces = current_spaces_set(&displays);
-    for (bid, path, label, rows) in app_groups {
-        let c_bid = CString::new(bid.as_str()).unwrap_or_default();
-        let c_path = CString::new(path.as_deref().unwrap_or("")).unwrap_or_default();
-        let pid = unsafe { ss_launch_or_unhide_app(c_bid.as_ptr(), c_path.as_ptr()) };
+    let initial_wins = read_live_windows_ex(false);
+    let mut initial_counts: HashMap<i32, usize> = HashMap::new();
+    for w in &initial_wins {
+        if is_real_live_window(w, &initial_spaces) {
+            *initial_counts.entry(w.pid).or_insert(0) += 1;
+        }
+    }
+
+    let mut pids_by_group: Vec<PidWindowGroup> = Vec::new();
+    for (idx, (bid, path, label, rows)) in app_groups.into_iter().enumerate() {
+        let pid = launched_pids[idx];
         if pid <= 0 {
             append_log(config_dir, &format!("  could not launch {}", label));
             continue;
         }
-        let mut cur_wins: Vec<LiveWindow> = read_live_windows()
-            .into_iter()
-            .filter(|w| w.pid == pid && is_real_live_window(w, &initial_spaces))
-            .collect();
+        let mut cur_count = initial_counts.get(&pid).copied().unwrap_or(0);
 
         // Step 1a: Unminimize any Dock-minimized windows BEFORE opening new ones
-        if cur_wins.len() < rows.len() {
-            let need = (rows.len() - cur_wins.len()) as i32;
+        if cur_count < rows.len() {
+            let need = (rows.len() - cur_count) as i32;
             let unmin = unsafe { ss_unminimize_windows_for_pid(pid, need) };
             if unmin > 0 {
-                cur_wins = read_live_windows()
-                    .into_iter()
-                    .filter(|w| w.pid == pid && is_real_live_window(w, &initial_spaces))
-                    .collect();
+                cur_count = unsafe { ss_count_windows_for_pid(pid) }.max(0) as usize;
             }
         }
 
         if bid == FINDER_BUNDLE {
-            // Enrich & filter Finder windows using AppleScript browser window list if available
             let mut matched_paths: HashSet<String> = HashSet::new();
             if let Ok(ftargets) = query_finder_targets() {
-                let target_wids: HashSet<u32> = ftargets.iter().map(|t| t.win_id).collect();
-                cur_wins.retain(|w| target_wids.is_empty() || target_wids.contains(&w.win_id));
+                cur_count = ftargets.len();
                 for t in &ftargets {
                     if !t.path.is_empty() {
                         matched_paths.insert(t.path.clone());
                     }
                 }
             }
-            let missing = rows.len().saturating_sub(cur_wins.len());
+            let missing = rows.len().saturating_sub(cur_count);
             let candidate_targets: Vec<String> = rows
                 .iter()
                 .filter_map(|(r, _)| r.target.as_deref().and_then(normalize_folder_path))
                 .filter(|p| !matched_paths.contains(p))
                 .collect();
             for i in 0..missing {
-                let prev_len = cur_wins.len();
+                let prev_len = cur_count;
                 let folder = candidate_targets.get(i).map(|s| s.as_str()).unwrap_or("");
                 let c_folder = CString::new(folder).unwrap_or_default();
                 unsafe { ss_open_finder_window(c_folder.as_ptr()) };
                 let deadline = Instant::now() + Duration::from_millis(900);
                 while Instant::now() < deadline {
-                    thread::sleep(Duration::from_millis(45));
-                    cur_wins = read_live_windows()
-                        .into_iter()
-                        .filter(|w| w.pid == pid && is_real_live_window(w, &initial_spaces))
-                        .collect();
-                    if cur_wins.len() > prev_len {
+                    thread::sleep(Duration::from_millis(35));
+                    cur_count = unsafe { ss_count_windows_for_pid(pid) }.max(0) as usize;
+                    if cur_count > prev_len {
                         break;
                     }
                 }
             }
         } else {
-            // Step 1b: If app is running with 0 visible windows (e.g. closed via Cmd+W or custom-minimized),
-            // trigger native Dock reopen (kAEReopenApplication) and wait for its window to appear
-            if cur_wins.is_empty() && !rows.is_empty() {
+            let c_bid = CString::new(bid.as_str()).unwrap_or_default();
+            let c_path = CString::new(path.as_deref().unwrap_or("")).unwrap_or_default();
+            // Step 1b: If app is running with 0 visible windows, trigger native Dock reopen & poll lightweight count
+            if cur_count == 0 && !rows.is_empty() {
                 unsafe { ss_reopen_running_app(c_bid.as_ptr(), c_path.as_ptr()) };
                 let deadline = Instant::now() + Duration::from_millis(1200);
                 while Instant::now() < deadline {
-                    thread::sleep(Duration::from_millis(60));
-                    cur_wins = read_live_windows()
-                        .into_iter()
-                        .filter(|w| w.pid == pid && is_real_live_window(w, &initial_spaces))
-                        .collect();
-                    if !cur_wins.is_empty() {
-                        thread::sleep(Duration::from_millis(45));
+                    thread::sleep(Duration::from_millis(45));
+                    cur_count = unsafe { ss_count_windows_for_pid(pid) }.max(0) as usize;
+                    if cur_count > 0 {
+                        thread::sleep(Duration::from_millis(35));
                         break;
                     }
                 }
             }
 
-            // Step 1c: Create additional windows via AX File->New menu item (or Cmd+N fallback) & poll
-            let missing = rows.len().saturating_sub(cur_wins.len());
+            // Step 1c: Create additional windows via AX File->New menu item (or Cmd+N fallback) & lightweight poll
+            let missing = rows.len().saturating_sub(cur_count);
             for _ in 0..missing {
-                let prev_len = cur_wins.len();
+                let prev_len = cur_count;
                 unsafe { ss_create_new_window_for_pid(pid) };
                 let deadline = Instant::now() + Duration::from_millis(900);
                 while Instant::now() < deadline {
-                    thread::sleep(Duration::from_millis(45));
-                    cur_wins = read_live_windows()
-                        .into_iter()
-                        .filter(|w| w.pid == pid && is_real_live_window(w, &initial_spaces))
-                        .collect();
-                    if cur_wins.len() > prev_len {
+                    thread::sleep(Duration::from_millis(35));
+                    cur_count = unsafe { ss_count_windows_for_pid(pid) }.max(0) as usize;
+                    if cur_count > prev_len {
                         break;
                     }
                 }
@@ -761,7 +912,7 @@ pub fn restore_snapshot(layout: &LayoutSnapshot, cfg: &Config, config_dir: &Path
         pids_by_group.push((bid, pid, rows));
     }
 
-    // Re-read fresh display/Space state right before pulling & placing
+    // Re-read fresh display/Space state right before diffing, pulling & placing
     let fresh_displays = read_live_displays();
     let visible_spaces = current_spaces_set(&fresh_displays);
     let mut space_to_visible: HashMap<u64, u64> = HashMap::new();
@@ -778,15 +929,24 @@ pub fn restore_snapshot(layout: &LayoutSnapshot, cfg: &Config, config_dir: &Path
         }
     }
 
-    let all_wins = read_live_windows();
+    let has_finder = keep_bundles.contains(FINDER_BUNDLE);
+    let all_wins = read_live_windows_ex(has_finder);
     let orig_state: HashMap<u32, (u64, Rect)> = all_wins
         .iter()
         .map(|w| (w.win_id, (w.space_id, w.rect)))
         .collect();
 
-    // Query Finder targets on the caller/main thread BEFORE thread::scope
+    // Record initial per-Space front-to-back Z-order for zero-op skip detection
+    let mut initial_z_by_space: HashMap<u64, Vec<u32>> = HashMap::new();
+    for w in &all_wins {
+        if w.space_id != 0 {
+            initial_z_by_space.entry(w.space_id).or_default().push(w.win_id);
+        }
+    }
+
+    // Query Finder targets BEFORE matching
     let mut finder_targets_map: HashMap<u32, (String, String)> = HashMap::new();
-    if keep_bundles.contains(FINDER_BUNDLE) {
+    if has_finder {
         if let Ok(ftargets) = query_finder_targets() {
             for t in ftargets {
                 finder_targets_map.insert(t.win_id, (t.path, t.title));
@@ -794,68 +954,114 @@ pub fn restore_snapshot(layout: &LayoutSnapshot, cfg: &Config, config_dir: &Path
         }
     }
 
-    // Phase 2: Pull off-Space target windows onto their display's visible Space
-    let target_pids: HashSet<i32> = pids_by_group.iter().map(|(_, pid, _)| *pid).collect();
-    for w in &all_wins {
-        if target_pids.contains(&w.pid) && !w.fullscreen && is_real_live_window(w, &visible_spaces) {
-            if let Some(&vis_sid) = space_to_visible.get(&w.space_id) {
-                if vis_sid != 0 && w.space_id != vis_sid {
-                    unsafe { ss_move_window_to_space(w.win_id, vis_sid, 450) };
+    // Pre-match all windows BEFORE Phase 2 so already-in-place windows skip Pull + AX Resize + Push!
+    struct GroupPlan {
+        bid: String,
+        pid: i32,
+        rows: Vec<RankedWindow>,
+        assigned: Vec<Option<LiveWindow>>,
+        in_place_flags: Vec<bool>,
+        extra_wids: Vec<u32>,
+    }
+
+    let mut plans: Vec<GroupPlan> = Vec::with_capacity(pids_by_group.len());
+    let mut pull_batches: HashMap<u64, Vec<u32>> = HashMap::new();
+
+    for (bid, pid, rows) in pids_by_group {
+        let mut app_wins: Vec<LiveWindow> = all_wins
+            .iter()
+            .filter(|w| w.pid == pid && (w.fullscreen || is_real_live_window(w, &visible_spaces)))
+            .cloned()
+            .collect();
+        if bid == FINDER_BUNDLE && !finder_targets_map.is_empty() {
+            app_wins.retain(|w| finder_targets_map.contains_key(&w.win_id));
+            for w in &mut app_wins {
+                if let Some((fpath, ftitle)) = finder_targets_map.get(&w.win_id) {
+                    if w.document_path.is_empty() && !fpath.is_empty() {
+                        w.document_path = fpath.clone();
+                    }
+                    if w.title.is_empty() && !ftitle.is_empty() {
+                        w.title = ftitle.clone();
+                    }
                 }
             }
         }
+
+        let (assigned, used_ids) = assign_windows_to_rows(&rows, &app_wins, &target_displays, &orig_state);
+        let mut in_place_flags = vec![false; rows.len()];
+
+        for (i, (row, _)) in rows.iter().enumerate() {
+            let Some(win) = &assigned[i] else { continue };
+            let disp = target_displays
+                .get(&row.display_index.max(1))
+                .or_else(|| target_displays.get(&1))
+                .unwrap();
+            let target_sid = resolve_target_space_id(disp, row.space_index);
+            let target_abs = absolute_frame(row.frame, disp.frame);
+
+            let in_place = win.space_id == target_sid
+                && win.fullscreen == row.fullscreen
+                && (row.fullscreen || rects_close(win.rect, target_abs, 2.5));
+            in_place_flags[i] = in_place;
+
+            // Only pull off-Space windows that actually need AX resize or un-fullscreen!
+            if !in_place && !win.fullscreen && !row.fullscreen {
+                if let Some(&vis_sid) = space_to_visible.get(&win.space_id) {
+                    if vis_sid != 0 && win.space_id != vis_sid {
+                        pull_batches.entry(vis_sid).or_default().push(win.win_id);
+                    }
+                }
+            }
+        }
+
+        let extra_wids: Vec<u32> = app_wins
+            .iter()
+            .filter(|w| !used_ids.contains(&w.win_id))
+            .map(|w| w.win_id)
+            .collect();
+
+        plans.push(GroupPlan {
+            bid,
+            pid,
+            rows,
+            assigned,
+            in_place_flags,
+            extra_wids,
+        });
     }
 
-    let pulled_wins = read_live_windows();
+    // Phase 2: Batch-pull ONLY dirty off-Space windows onto their display's visible Space
+    for (vis_sid, wids) in &pull_batches {
+        if !wids.is_empty() {
+            unsafe { ss_move_windows_to_space(wids.as_ptr(), wids.len() as i32, *vis_sid, 450) };
+        }
+    }
 
-    // Phase 3: PARALLEL multi-threaded AX resize on visible Space (WITHOUT moving to target_sid yet,
-    // so Phase 3.5 can dispatch in exact bottom-to-top Z-order!)
+    // Phase 3: PARALLEL multi-threaded BATCH AX resize per PID (single AXEnhancedUserInterface toggle per app!)
     let placed_windows: std::sync::Mutex<Vec<PlacedWin>> = std::sync::Mutex::new(Vec::new());
     let finder_retargets: std::sync::Mutex<Vec<(u32, String)>> = std::sync::Mutex::new(Vec::new());
 
     thread::scope(|scope| {
-        for (bid, pid, rows) in &pids_by_group {
-            let bid = bid.as_str();
-            let pid = *pid;
-            let mut app_wins: Vec<LiveWindow> = pulled_wins
-                .iter()
-                .filter(|w| {
-                    w.pid == pid
-                        && (w.fullscreen || is_real_live_window(w, &visible_spaces))
-                })
-                .cloned()
-                .collect();
-            if bid == FINDER_BUNDLE && !finder_targets_map.is_empty() {
-                app_wins.retain(|w| finder_targets_map.contains_key(&w.win_id));
-                for w in &mut app_wins {
-                    if let Some((fpath, ftitle)) = finder_targets_map.get(&w.win_id) {
-                        if w.document_path.is_empty() && !fpath.is_empty() {
-                            w.document_path = fpath.clone();
-                        }
-                        if w.title.is_empty() && !ftitle.is_empty() {
-                            w.title = ftitle.clone();
-                        }
-                    }
-                }
-            }
+        for plan in &plans {
             let td_ref = &target_displays;
-            let orig_ref = &orig_state;
             let placed_ref = &placed_windows;
             let retarget_ref = &finder_retargets;
 
             scope.spawn(move || {
-                let (assigned, used_ids) = assign_windows_to_rows(rows, &app_wins, td_ref, orig_ref);
+                let mut batch_wids: Vec<u32> = Vec::new();
+                let mut batch_rects: Vec<f64> = Vec::new();
+                let mut local_placed: Vec<PlacedWin> = Vec::new();
 
-                // Resize windows in place on visible Space; defer Space moves to Phase 3.5
-                for (i, (row, z_rank)) in rows.iter().enumerate() {
-                    let Some(win) = &assigned[i] else { continue };
+                for (i, (row, z_rank)) in plan.rows.iter().enumerate() {
+                    let Some(win) = &plan.assigned[i] else { continue };
                     let disp = td_ref
                         .get(&row.display_index.max(1))
                         .or_else(|| td_ref.get(&1))
                         .unwrap();
                     let target_sid = resolve_target_space_id(disp, row.space_index);
+                    let was_in_place = plan.in_place_flags[i];
 
-                    if bid == FINDER_BUNDLE {
+                    if plan.bid == FINDER_BUNDLE {
                         if let Some(ref want_raw) = row.target {
                             if let Some(want_norm) = normalize_folder_path(want_raw) {
                                 let cur_norm = normalize_folder_path(&win.document_path);
@@ -868,40 +1074,64 @@ pub fn restore_snapshot(layout: &LayoutSnapshot, cfg: &Config, config_dir: &Path
                         }
                     }
 
-                    if !row.fullscreen {
+                    if !was_in_place && !row.fullscreen {
                         if win.fullscreen {
-                            unsafe { ss_set_window_fullscreen(pid, win.win_id, 0) };
+                            unsafe { ss_set_window_fullscreen(plan.pid, win.win_id, 0) };
                             thread::sleep(Duration::from_millis(380));
                         }
                         let abs = absolute_frame(row.frame, disp.frame);
-                        unsafe {
-                            ss_set_window_frame_instant(pid, win.win_id, abs.x, abs.y, abs.w, abs.h);
-                        }
+                        batch_wids.push(win.win_id);
+                        batch_rects.push(abs.x);
+                        batch_rects.push(abs.y);
+                        batch_rects.push(abs.w);
+                        batch_rects.push(abs.h);
                     }
 
-                    if let Ok(mut guard) = placed_ref.lock() {
-                        guard.push(PlacedWin {
-                            pid,
-                            win_id: win.win_id,
-                            target_sid,
-                            vis_sid: disp.current_space_id,
-                            z_rank: *z_rank,
-                            fullscreen: row.fullscreen,
-                        });
+                    local_placed.push(PlacedWin {
+                        pid: plan.pid,
+                        win_id: win.win_id,
+                        target_sid,
+                        vis_sid: disp.current_space_id,
+                        z_rank: *z_rank,
+                        fullscreen: row.fullscreen,
+                        was_in_place,
+                    });
+                }
+
+                if !batch_wids.is_empty() {
+                    unsafe {
+                        ss_set_window_frames_for_pid(
+                            plan.pid,
+                            batch_wids.as_ptr(),
+                            batch_rects.as_ptr(),
+                            batch_wids.len() as i32,
+                        );
                     }
                 }
 
-                // Close extra windows of this app
-                for w in &app_wins {
-                    if !used_ids.contains(&w.win_id) {
-                        unsafe { ss_close_window(pid, w.win_id) };
+                if let Ok(mut guard) = placed_ref.lock() {
+                    guard.extend(local_placed);
+                }
+
+                // Handle extra windows of this app according to config (safe default: Keep)
+                match cfg.extra_windows_action {
+                    ExtraWindowsAction::Close => {
+                        for &extra_wid in &plan.extra_wids {
+                            unsafe { ss_close_window(plan.pid, extra_wid) };
+                        }
                     }
+                    ExtraWindowsAction::Minimize => {
+                        for &extra_wid in &plan.extra_wids {
+                            unsafe { ss_minimize_window(plan.pid, extra_wid) };
+                        }
+                    }
+                    ExtraWindowsAction::Keep => {}
                 }
             });
         }
     });
 
-    // Apply Finder folder retargeting strictly on the caller/main thread outside thread::scope
+    // Apply Finder folder retargeting outside thread::scope
     for (wid, folder) in finder_retargets.into_inner().unwrap_or_default() {
         if let Ok(c_folder) = CString::new(folder.as_str()) {
             unsafe { ss_set_finder_window_target(wid, c_folder.as_ptr()) };
@@ -934,16 +1164,19 @@ pub fn restore_snapshot(layout: &LayoutSnapshot, cfg: &Config, config_dir: &Path
         .unwrap();
     let landing_idx = layout.active_space.space_index.max(1);
     let landing_sid = resolve_target_space_id(disp, landing_idx);
+    let initial_focused_sid = unsafe { ss_focused_space_id() };
 
-    // Phase 3.5: Deterministic Back-to-Front Z-Order Stack & Space Dispatch
+    // Phase 3.5: Deterministic Back-to-Front Z-Order Stack & Batch Space Dispatch
     let placed_list = placed_windows.into_inner().unwrap_or_default();
     let mut by_space: BTreeMap<u64, Vec<PlacedWin>> = BTreeMap::new();
     for pw in &placed_list {
         if pw.fullscreen {
-            if pw.target_sid != 0 {
-                unsafe { ss_move_window_to_space(pw.win_id, pw.target_sid, 600) };
+            if !pw.was_in_place {
+                if pw.target_sid != 0 {
+                    unsafe { ss_move_window_to_space(pw.win_id, pw.target_sid, 600) };
+                }
+                unsafe { ss_set_window_fullscreen(pw.pid, pw.win_id, 1) };
             }
-            unsafe { ss_set_window_fullscreen(pw.pid, pw.win_id, 1) };
         } else {
             by_space.entry(pw.target_sid).or_default().push(pw.clone());
         }
@@ -962,20 +1195,28 @@ pub fn restore_snapshot(layout: &LayoutSnapshot, cfg: &Config, config_dir: &Path
         if let Some(wins) = by_space.get_mut(&sid) {
             // Sort back-to-front (highest z_rank bottom window first, z_index=0 topmost window LAST)
             wins.sort_by_key(|a| std::cmp::Reverse(a.z_rank));
+            if space_z_order_already_matches(wins, &initial_z_by_space, sid) {
+                continue;
+            }
             if sid == landing_sid {
-                // Only dispatch off-Space windows onto landing_sid here; Phase 5 performs final Z-order stack after landing
-                for w in wins.iter() {
-                    if w.target_sid != 0 && w.target_sid != w.vis_sid {
-                        unsafe { ss_move_window_to_space(w.win_id, w.target_sid, 600) };
-                    }
+                // Batch-dispatch all off-Space windows onto landing_sid in one SkyLight transaction
+                let move_wids: Vec<u32> = wins
+                    .iter()
+                    .filter(|w| !w.was_in_place && w.target_sid != 0 && w.target_sid != w.vis_sid)
+                    .map(|w| w.win_id)
+                    .collect();
+                if !move_wids.is_empty() {
+                    unsafe { ss_move_windows_to_space(move_wids.as_ptr(), move_wids.len() as i32, landing_sid, 600) };
                 }
             } else {
                 for w in wins.iter() {
-                    unsafe { ss_focus_window(w.pid, w.win_id) };
-                    if wins.len() > 1 {
-                        thread::sleep(Duration::from_millis(28));
+                    if !w.was_in_place || wins.len() > 1 {
+                        unsafe { ss_focus_window(w.pid, w.win_id) };
+                        if wins.len() > 1 {
+                            thread::sleep(Duration::from_millis(22));
+                        }
                     }
-                    if w.target_sid != 0 && w.target_sid != w.vis_sid {
+                    if !w.was_in_place && w.target_sid != 0 && w.target_sid != w.vis_sid {
                         unsafe { ss_move_window_to_space(w.win_id, w.target_sid, 600) };
                     }
                 }
@@ -985,10 +1226,10 @@ pub fn restore_snapshot(layout: &LayoutSnapshot, cfg: &Config, config_dir: &Path
 
     // Phase 4: Clean stray Finder windows & handle unused apps
     if cfg.close_finder_on_restore {
-        let finder_pid = pids_by_group
+        let finder_pid = plans
             .iter()
-            .find(|(b, _, _)| b == FINDER_BUNDLE)
-            .map(|(_, pid, _)| *pid);
+            .find(|p| p.bid == FINDER_BUNDLE)
+            .map(|p| p.pid);
         let kept_finder_wids: Vec<u32> = if let Some(fpid) = finder_pid {
             placed_list
                 .iter()
@@ -1015,7 +1256,7 @@ pub fn restore_snapshot(layout: &LayoutSnapshot, cfg: &Config, config_dir: &Path
         let skip_set: HashSet<&str> = SKIP_BUNDLES.iter().copied().collect();
         let post_displays = read_live_displays();
         let post_spaces = current_spaces_set(&post_displays);
-        let pids_with_wins: HashSet<i32> = read_live_windows()
+        let pids_with_wins: HashSet<i32> = read_live_windows_ex(false)
             .into_iter()
             .filter(|w| is_real_live_window(w, &post_spaces))
             .map(|w| w.pid)
@@ -1047,8 +1288,27 @@ pub fn restore_snapshot(layout: &LayoutSnapshot, cfg: &Config, config_dir: &Path
         }
     }
 
-    // Phase 5: Land on saved active Space (prefer direct Dock auto-swoosh via an exclusive app on landing_sid)
-    // & replay deterministic back-to-front Z-order stack
+    // Phase 5a: Restore secondary displays' saved active Space (for multi-monitor setups)
+    let landing_display_idx = layout.active_space.display_index.max(1);
+    for (idx, saved_d) in layout.displays.iter().enumerate() {
+        let di = idx + 1;
+        if di == landing_display_idx {
+            continue;
+        }
+        let Some(saved_sp_idx) = saved_d.active_space_index else { continue };
+        let Some(live_d) = target_displays.get(&di) else { continue };
+        let sec_sid = resolve_target_space_id(live_d, saved_sp_idx);
+        if sec_sid != 0 && sec_sid != live_d.current_space_id {
+            let sec_hint_pid = by_space
+                .get(&sec_sid)
+                .and_then(|wins| wins.last().map(|w| w.pid))
+                .unwrap_or(0);
+            // Pass space_index=0 so we switch this secondary display by space_id/auto-swoosh
+            unsafe { ss_focus_space_with_hint_pid(sec_sid, 0, sec_hint_pid, 800) };
+        }
+    }
+
+    // Phase 5b: Land on saved active Space & replay deterministic back-to-front Z-order stack (skip if already exact!)
     let off_landing_pids: HashSet<i32> = placed_list
         .iter()
         .filter(|pw| pw.target_sid != landing_sid)
@@ -1064,21 +1324,25 @@ pub fn restore_snapshot(layout: &LayoutSnapshot, cfg: &Config, config_dir: &Path
         })
         .unwrap_or(0);
 
-    if landing_sid != 0 {
+    if landing_sid != 0 && initial_focused_sid != landing_sid {
         unsafe { ss_focus_space_with_hint_pid(landing_sid, landing_idx as i32, hint_pid, 1200) };
     }
     if let Some(landing_wins) = by_space.get(&landing_sid) {
-        for w in landing_wins.iter() {
-            unsafe { ss_focus_window(w.pid, w.win_id) };
-            if landing_wins.len() > 1 {
-                thread::sleep(Duration::from_millis(32));
+        let landing_already_exact = initial_focused_sid == landing_sid
+            && space_z_order_already_matches(landing_wins, &initial_z_by_space, landing_sid);
+        if !landing_already_exact {
+            for w in landing_wins.iter() {
+                unsafe { ss_focus_window(w.pid, w.win_id) };
+                if landing_wins.len() > 1 {
+                    thread::sleep(Duration::from_millis(24));
+                }
             }
-        }
-        // Final re-assertion on z=0 topmost window defeats delayed async Electron activation IPC
-        if landing_wins.len() > 1 {
-            if let Some(top) = landing_wins.last() {
-                thread::sleep(Duration::from_millis(45));
-                unsafe { ss_focus_window(top.pid, top.win_id) };
+            // Final re-assertion on z=0 topmost window defeats delayed async Electron activation IPC
+            if landing_wins.len() > 1 {
+                if let Some(top) = landing_wins.last() {
+                    thread::sleep(Duration::from_millis(35));
+                    unsafe { ss_focus_window(top.pid, top.win_id) };
+                }
             }
         }
     }
@@ -1284,6 +1548,39 @@ mod tests {
 
         // Out-of-range space_index clamps to last Space (5), not Space 1 (4)
         assert_eq!(resolve_target_space_id(&disp, 5), 5);
+    }
+
+    #[test]
+    fn assign_windows_uses_optimal_bipartite_matching_over_greedy() {
+        let disp = LiveDisplay {
+            index: 1,
+            uuid: "disp-1".into(),
+            frame: Rect { x: 0.0, y: 0.0, w: 1000.0, h: 800.0 },
+            full_frame: Rect { x: 0.0, y: 0.0, w: 1000.0, h: 800.0 },
+            current_space_id: 4,
+            space_ids: vec![4],
+        };
+        let mut td = HashMap::new();
+        td.insert(1, disp);
+
+        // Adversarial case where greedy fails:
+        // Row 0 wants x=100, Row 1 wants x=200.
+        // Win A is at x=190 (dist 90 to Row 0, dist 10 to Row 1).
+        // Win B is at x=0   (dist 100 to Row 0, dist 200 to Row 1).
+        // Greedy assigns Row 0 -> Win A (90), forcing Row 1 -> Win B (200), total = 290.
+        // Hungarian assigns Row 0 -> Win B (100), Row 1 -> Win A (10), total = 110!
+        let rows = vec![
+            (mk_entry(1, Rect { x: 0.1, y: 0.0, w: 0.2, h: 0.5 }, "", None), (0, 0)),
+            (mk_entry(1, Rect { x: 0.2, y: 0.0, w: 0.2, h: 0.5 }, "", None), (1, 1)),
+        ];
+        let wins = vec![
+            mk_live(101, 4, Rect { x: 190.0, y: 0.0, w: 200.0, h: 400.0 }, true, true, "", ""),
+            mk_live(102, 4, Rect { x: 0.0, y: 0.0, w: 200.0, h: 400.0 }, true, true, "", ""),
+        ];
+        let orig = HashMap::new();
+        let (assigned, _) = assign_windows_to_rows(&rows, &wins, &td, &orig);
+        assert_eq!(assigned[0].as_ref().unwrap().win_id, 102);
+        assert_eq!(assigned[1].as_ref().unwrap().win_id, 101);
     }
 
     #[test]

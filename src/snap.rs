@@ -21,6 +21,7 @@ enum Side {
 #[derive(Default)]
 pub struct SnapState {
     last_toggle: HashMap<u32, (SnapAction, Side)>,
+    pre_snap_frame: HashMap<u32, Rect>,
 }
 
 const TOLERANCE: f64 = 12.0;
@@ -91,7 +92,12 @@ impl SnapState {
                 };
                 let mut target = rect_for(kind, cur_screen);
                 if frames_match(cur_frame, target) {
-                    if action == SnapAction::LeftHalf {
+                    if action == SnapAction::Maximize {
+                        if let Some(orig) = self.pre_snap_frame.remove(&win_id) {
+                            self.last_toggle.remove(&win_id);
+                            return orig;
+                        }
+                    } else if action == SnapAction::LeftHalf {
                         if let Some(west) = west_screen {
                             target = rect_for("right", west);
                         }
@@ -100,6 +106,8 @@ impl SnapState {
                             target = rect_for("left", east);
                         }
                     }
+                } else {
+                    self.pre_snap_frame.entry(win_id).or_insert(cur_frame);
                 }
                 self.last_toggle.remove(&win_id);
                 target
@@ -131,5 +139,12 @@ mod tests {
         let rh2 = st.compute_target(42, rh1, scr, None, Some(east), SnapAction::RightHalf);
         assert_eq!(rh2.x, 1920.0);
         assert_eq!(rh2.w, 1280.0);
+
+        // Maximize then press Maximize again -> restores original pre-snap frame
+        let orig = Rect { x: 120.0, y: 140.0, w: 720.0, h: 520.0 };
+        let m1 = st.compute_target(99, orig, scr, None, None, SnapAction::Maximize);
+        assert_eq!(m1.w, scr.w);
+        let m2 = st.compute_target(99, m1, scr, None, None, SnapAction::Maximize);
+        assert!(frames_match(m2, orig));
     }
 }

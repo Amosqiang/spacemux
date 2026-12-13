@@ -172,11 +172,15 @@ extern "C" {
     pub fn ss_lock_mru_spaces_if_needed();
 
     pub fn ss_list_displays_and_spaces(out_buf: *mut CDisplaySpaceInfo, max_count: c_int) -> c_int;
+    #[allow(dead_code)]
     pub fn ss_list_all_windows(out_buf: *mut CWindowInfo, max_count: c_int) -> c_int;
+    pub fn ss_list_all_windows_ex(out_buf: *mut CWindowInfo, max_count: c_int, include_ax_docs: c_int) -> c_int;
+    pub fn ss_count_windows_for_pid(pid: c_int) -> c_int;
     pub fn ss_list_running_apps(out_buf: *mut CRunningAppInfo, max_count: c_int) -> c_int;
     pub fn ss_focused_space_id() -> c_ulonglong;
 
     pub fn ss_move_window_to_space(win_id: c_uint, space_id: c_ulonglong, timeout_ms: c_int) -> c_int;
+    pub fn ss_move_windows_to_space(win_ids: *const c_uint, count: c_int, space_id: c_ulonglong, timeout_ms: c_int) -> c_int;
     #[allow(dead_code)]
     pub fn ss_focus_space(space_id: c_ulonglong, space_index_1based: c_int, timeout_ms: c_int) -> c_int;
     pub fn ss_focus_space_with_hint_pid(space_id: c_ulonglong, space_index_1based: c_int, hint_pid: c_int, timeout_ms: c_int) -> c_int;
@@ -184,9 +188,11 @@ extern "C" {
 
     pub fn ss_get_focused_window(out: *mut CFocusedWindowInfo) -> c_int;
     pub fn ss_set_window_frame_instant(pid: c_int, win_id: c_uint, x: c_double, y: c_double, w: c_double, h: c_double) -> c_int;
+    pub fn ss_set_window_frames_for_pid(pid: c_int, win_ids: *const c_uint, rects4: *const c_double, count: c_int) -> c_int;
     pub fn ss_set_window_fullscreen(pid: c_int, win_id: c_uint, fullscreen: c_int) -> c_int;
     pub fn ss_focus_window(pid: c_int, win_id: c_uint) -> c_int;
     pub fn ss_close_window(pid: c_int, win_id: c_uint) -> c_int;
+    pub fn ss_minimize_window(pid: c_int, win_id: c_uint) -> c_int;
     #[allow(dead_code)]
     pub fn ss_close_all_finder_windows() -> c_int;
     pub fn ss_query_finder_window_targets(

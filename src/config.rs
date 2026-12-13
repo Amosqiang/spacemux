@@ -32,6 +32,15 @@ pub enum OtherAppsAction {
     None,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ExtraWindowsAction {
+    #[default]
+    Keep,
+    Minimize,
+    Close,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QuickLaunchItem {
     pub name: String,
@@ -156,6 +165,7 @@ pub struct Config {
     pub auto_launch: bool,
     pub lock_space_order: bool,
     pub other_apps_action: OtherAppsAction,
+    pub extra_windows_action: ExtraWindowsAction,
     pub close_finder_on_restore: bool,
     pub max_backups: usize,
     pub enable_left_opt_space_switch: bool,
@@ -176,6 +186,7 @@ impl Default for Config {
             auto_launch: true,
             lock_space_order: true,
             other_apps_action: OtherAppsAction::Quit,
+            extra_windows_action: ExtraWindowsAction::Keep,
             close_finder_on_restore: true,
             max_backups: 10,
             enable_left_opt_space_switch: true,
@@ -245,6 +256,12 @@ lock_space_order = true
 #   "hide" = hide unused apps in background (keeps unsaved docs open)
 #   "none" = leave other apps untouched
 other_apps_action = "quit"
+
+# How to handle extra windows of apps INCLUDED in the target session:
+#   "keep"     = leave extra windows untouched (safe default, never closes unsaved work)
+#   "minimize" = minimize extra windows to the Dock
+#   "close"    = close extra windows via their Close button
+extra_windows_action = "keep"
 
 # Automatically close stray Finder windows when switching sessions
 close_finder_on_restore = true

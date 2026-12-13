@@ -140,19 +140,24 @@ void ss_lock_mru_spaces_if_needed(void);
 
 int32_t ss_list_displays_and_spaces(CDisplaySpaceInfo *out_buf, int32_t max_count);
 int32_t ss_list_all_windows(CWindowInfo *out_buf, int32_t max_count);
+int32_t ss_list_all_windows_ex(CWindowInfo *out_buf, int32_t max_count, int32_t include_ax_docs);
+int32_t ss_count_windows_for_pid(int32_t pid);
 int32_t ss_list_running_apps(CRunningAppInfo *out_buf, int32_t max_count);
 uint64_t ss_focused_space_id(void);
 
 int32_t ss_move_window_to_space(uint32_t win_id, uint64_t space_id, int32_t timeout_ms);
+int32_t ss_move_windows_to_space(const uint32_t *win_ids, int32_t count, uint64_t space_id, int32_t timeout_ms);
 int32_t ss_focus_space(uint64_t space_id, int32_t space_index_1based, int32_t timeout_ms);
 int32_t ss_focus_space_with_hint_pid(uint64_t space_id, int32_t space_index_1based, int32_t hint_pid, int32_t timeout_ms);
 int32_t ss_trigger_native_space_shortcut(int32_t space_index_1based);
 
 int32_t ss_get_focused_window(CFocusedWindowInfo *out);
 int32_t ss_set_window_frame_instant(int32_t pid, uint32_t win_id, double x, double y, double w, double h);
+int32_t ss_set_window_frames_for_pid(int32_t pid, const uint32_t *win_ids, const double *rects4, int32_t count);
 int32_t ss_set_window_fullscreen(int32_t pid, uint32_t win_id, int32_t fullscreen);
 int32_t ss_focus_window(int32_t pid, uint32_t win_id);
 int32_t ss_close_window(int32_t pid, uint32_t win_id);
+int32_t ss_minimize_window(int32_t pid, uint32_t win_id);
 int32_t ss_close_all_finder_windows(void);
 int32_t ss_query_finder_window_targets(
     uint32_t *out_wids,
