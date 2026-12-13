@@ -974,8 +974,7 @@ extern "C" fn on_settings_save(model_ptr: *const CSettingsModel) {
 
         let qc = m.quick_launch_count.clamp(0, 16) as usize;
         let mut ql_list = Vec::with_capacity(qc);
-        for i in 0..qc {
-            let e = &m.quick_launch[i];
+        for e in m.quick_launch.iter().take(qc) {
             let target = c_buf_to_string(&e.target).trim().to_string();
             if target.is_empty() {
                 continue;
