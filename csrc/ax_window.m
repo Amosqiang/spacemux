@@ -223,9 +223,11 @@ int32_t ss_focus_window(int32_t pid, uint32_t win_id) {
             has_psn = YES;
         }
 
+        uint64_t sid = primary_space_for_window(win_id);
+
         SLPSSetFrontProcessFn slps_front = resolve_slps_set_front();
         if (slps_front && has_psn) {
-            // kCPSUserGenerated (0x200): synchronously promotes target window & process in WindowServer
+            // kCPSUserGenerated (0x200): synchronously promotes target window & process in WindowServer (zero AX!)
             slps_front(&psn, win_id, 0x200);
         }
 
@@ -234,20 +236,52 @@ int32_t ss_focus_window(int32_t pid, uint32_t win_id) {
             [app activateWithOptions:NSApplicationActivateIgnoringOtherApps];
         }
 
-        AXUIElementRef ax_win = copy_ax_window_by_id_retry(pid, win_id, 160.0);
-        if (ax_win) {
-            AXUIElementPerformAction(ax_win, kAXRaiseAction);
-            AXUIElementSetAttributeValue(ax_win, kAXMainAttribute, kCFBooleanTrue);
-            CFRelease(ax_win);
+        if (has_psn && sid != 0) {
+            SLSSpaceSetFrontPSN(cid, sid, &psn);
         }
 
-        if (has_psn) {
-            uint64_t sid = primary_space_for_window(win_id);
-            if (sid != 0) {
-                SLSSpaceSetFrontPSN(cid, sid, &psn);
+        // Only touch AXUIElement if this process owns >= 2 titled windows on the SAME Space
+        // (where intra-app window raising is required) or if SkyLight PSN front-promotion was unavailable.
+        BOOL need_ax_raise = !(slps_front && has_psn);
+        if (!need_ax_raise && sid != 0 && owner_cid != 0) {
+            SLSCopyWindowsWithOptionsAndTagsFn sls_copy_wins = resolve_sls_copy_windows();
+            SLSGetWindowTagsFn sls_tags = resolve_sls_get_window_tags();
+            if (sls_copy_wins) {
+                uint64_t set_tags = 0, clear_tags = 0;
+                CFArrayRef sw_ref = sls_copy_wins(cid, owner_cid, (__bridge CFArrayRef)@[@(sid)], 0x2, &set_tags, &clear_tags);
+                if (sw_ref) {
+                    NSArray<NSNumber *> *sw_list = CFBridgingRelease(sw_ref);
+                    int titled_on_space = 0;
+                    for (NSNumber *wn in sw_list) {
+                        uint32_t w = [wn unsignedIntValue];
+                        if (w == 0) continue;
+                        if (sls_tags) {
+                            uint64_t tags[2] = {0, 0};
+                            if (sls_tags(cid, w, tags, 64) == kCGErrorSuccess && (tags[0] & 0x2000ULL) == 0) {
+                                continue;
+                            }
+                        }
+                        titled_on_space++;
+                        if (titled_on_space > 1) {
+                            need_ax_raise = YES;
+                            break;
+                        }
+                    }
+                }
             }
         }
-        return (ax_win != NULL || has_psn) ? 1 : 0;
+
+        AXUIElementRef ax_win = NULL;
+        if (need_ax_raise) {
+            ax_win = copy_ax_window_by_id_retry(pid, win_id, 160.0);
+            if (ax_win) {
+                AXUIElementPerformAction(ax_win, kAXRaiseAction);
+                AXUIElementSetAttributeValue(ax_win, kAXMainAttribute, kCFBooleanTrue);
+                CFRelease(ax_win);
+            }
+        }
+
+        return (has_psn || ax_win != NULL) ? 1 : 0;
     }
 }
 
@@ -279,6 +313,46 @@ int32_t ss_close_finder_windows_except(const uint32_t *keep_wids, int32_t keep_c
     @autoreleasepool {
         NSArray<NSRunningApplication *> *finders = [NSRunningApplication runningApplicationsWithBundleIdentifier:@"com.apple.finder"];
         if (finders.count == 0) return 0;
+
+        NSMutableString *keepList = [NSMutableString stringWithString:@"{"];
+        if (keep_wids && keep_count > 0) {
+            for (int32_t i = 0; i < keep_count; i++) {
+                if (i > 0) [keepList appendString:@", "];
+                [keepList appendFormat:@"%u", keep_wids[i]];
+            }
+        }
+        [keepList appendString:@"}"];
+
+        NSString *src = [NSString stringWithFormat:
+            @"with timeout of 2 seconds\n"
+            @"  tell application \"Finder\"\n"
+            @"    set keepIds to %@\n"
+            @"    set closedCount to 0\n"
+            @"    set winList to every Finder window\n"
+            @"    repeat with w in winList\n"
+            @"      try\n"
+            @"        if (id of w) is not in keepIds then\n"
+            @"          close w\n"
+            @"          set closedCount to closedCount + 1\n"
+            @"        end if\n"
+            @"      end try\n"
+            @"    end repeat\n"
+            @"    return closedCount\n"
+            @"  end tell\n"
+            @"end timeout",
+            keepList];
+
+        __block NSDictionary *err = nil;
+        __block NSAppleEventDescriptor *res = nil;
+        dispatch_sync(shared_applescript_queue(), ^{
+            NSAppleScript *script = [[NSAppleScript alloc] initWithSource:src];
+            res = [script executeAndReturnError:&err];
+        });
+        if (!err && res) {
+            return (int32_t)[res int32Value];
+        }
+
+        // Fallback to AX only if Automation permission for Finder is unavailable
         AXUIElementRef ax_finder = AXUIElementCreateApplication(finders[0].processIdentifier);
         if (!ax_finder) return 0;
         AXUIElementSetMessagingTimeout(ax_finder, 0.25f);

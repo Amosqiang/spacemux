@@ -180,11 +180,22 @@ extern "C" {
 
     pub fn ss_move_window_to_space(win_id: c_uint, space_id: c_ulonglong, timeout_ms: c_int) -> c_int;
     pub fn ss_move_windows_to_space(win_ids: *const c_uint, count: c_int, space_id: c_ulonglong, timeout_ms: c_int) -> c_int;
+    pub fn ss_assign_process_to_space(pid: c_int, space_id: c_ulonglong) -> c_int;
+    pub fn ss_move_pid_windows_to_space(
+        pid: c_int,
+        win_ids: *const c_uint,
+        count: c_int,
+        space_id: c_ulonglong,
+        keep_bound: c_int,
+        timeout_ms: c_int,
+    ) -> c_int;
     pub fn ss_set_current_space(space_id: c_ulonglong) -> c_int;
+    #[allow(dead_code)]
     pub fn ss_window_space_id(win_id: c_uint) -> c_ulonglong;
     #[allow(dead_code)]
     pub fn ss_focus_space(space_id: c_ulonglong, space_index_1based: c_int, timeout_ms: c_int) -> c_int;
     pub fn ss_focus_space_with_hint_pid(space_id: c_ulonglong, space_index_1based: c_int, hint_pid: c_int, timeout_ms: c_int) -> c_int;
+    #[allow(dead_code)]
     pub fn ss_trigger_native_space_shortcut(space_index_1based: c_int) -> c_int;
 
     pub fn ss_get_focused_window(out: *mut CFocusedWindowInfo) -> c_int;
@@ -207,8 +218,10 @@ extern "C" {
     ) -> c_int;
     pub fn ss_open_finder_window(folder_path: *const c_char) -> c_int;
     pub fn ss_set_finder_window_target(win_id: c_uint, folder_path: *const c_char) -> c_int;
+    pub fn ss_set_finder_window_bounds(win_id: c_uint, x: c_int, y: c_int, w: c_int, h: c_int) -> c_int;
     pub fn ss_close_finder_windows_except(keep_wids: *const c_uint, keep_count: c_int) -> c_int;
     pub fn ss_create_new_window_for_pid(pid: c_int) -> c_int;
+    #[allow(dead_code)]
     pub fn ss_pid_has_any_ax_window(pid: c_int) -> c_int;
 
     pub fn ss_launch_or_unhide_app(bundle_id: *const c_char, app_path: *const c_char) -> c_int;
@@ -217,6 +230,7 @@ extern "C" {
     #[allow(dead_code)]
     pub fn ss_send_cmd_n_to_pid(pid: c_int);
     pub fn ss_hide_or_quit_app(pid: c_int, quit: c_int);
+    #[allow(dead_code)]
     pub fn ss_set_app_hidden(pid: c_int, hidden: c_int) -> c_int;
     pub fn ss_trigger_quick_launch(target: *const c_char) -> c_int;
 

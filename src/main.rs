@@ -7,7 +7,6 @@ mod keycodes;
 mod reminder;
 mod snap;
 mod store;
-mod workspace;
 
 use autolaunch::sync_auto_launch;
 use config::{
@@ -33,7 +32,6 @@ use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use store::{summarize_snapshot, summarize_snapshot_i18n, LayoutStore, LayoutStoreData};
-use workspace::VirtualWorkspaceManager;
 
 const HK_SAVE: u32 = 1;
 const HK_PALETTE: u32 = 2;
@@ -62,7 +60,6 @@ struct AppRuntime {
     last_palette_query: String,
     menu_visible: bool,
     last_snapshot: Option<store::LayoutSnapshot>,
-    vws: VirtualWorkspaceManager,
 }
 
 static RUNTIME: OnceLock<Mutex<AppRuntime>> = OnceLock::new();
@@ -139,9 +136,7 @@ fn register_all_hotkeys(rt: &AppRuntime) {
         for sp in 1..=rt.cfg.left_opt_space_count.clamp(1, 9) {
             if let Some(kc) = mac_keycode(&sp.to_string()) {
                 unsafe { ss_register_hotkey(HK_SPACE_SWITCH_BASE + sp as u32, kc, opt_mods) };
-                if rt.cfg.virtual_workspaces {
-                    unsafe { ss_register_hotkey(HK_MOVE_TO_WS_BASE + sp as u32, kc, move_mods) };
-                }
+                unsafe { ss_register_hotkey(HK_MOVE_TO_WS_BASE + sp as u32, kc, move_mods) };
             }
         }
     }
@@ -353,10 +348,7 @@ fn do_add_reminder_raw(raw_body: &str) -> Result<String, String> {
 
 fn do_save_by_name(name: &str) {
     let res = with_runtime(|rt| {
-        let mut snap = capture_snapshot(&rt.cfg)?;
-        if rt.cfg.virtual_workspaces {
-            rt.vws.augment_capture_snapshot(&mut snap, &rt.cfg);
-        }
+        let snap = capture_snapshot(&rt.cfg)?;
         let count = snap.windows.len();
         let (slot, over) = rt.store.upsert(name, snap, rt.cfg.hotkeys.max_slots)?;
         refresh_menu_bar(rt);
@@ -387,13 +379,7 @@ fn do_save_by_name(name: &str) {
 
 fn do_save_interactive() {
     let zh = is_zh_ui();
-    let snap_res = with_runtime(|rt| {
-        let mut snap = capture_snapshot(&rt.cfg)?;
-        if rt.cfg.virtual_workspaces {
-            rt.vws.augment_capture_snapshot(&mut snap, &rt.cfg);
-        }
-        Ok::<_, String>(snap)
-    });
+    let snap_res = with_runtime(|rt| capture_snapshot(&rt.cfg));
     let Some(Ok(snap)) = snap_res else {
         show_toast(if zh { "捕获当前桌面会话失败" } else { "Failed to capture current session" }, 2.5);
         return;
@@ -447,18 +433,8 @@ fn do_restore_layout(layout: store::LayoutSnapshot) {
         // Auto-capture pre-attach desktop state for instant `last` / undo toggle
         if let Ok(mut prev) = capture_snapshot(&cfg) {
             with_runtime(|rt| {
-                if rt.cfg.virtual_workspaces {
-                    rt.vws.augment_capture_snapshot(&mut prev, &rt.cfg);
-                    rt.vws.unpark_all();
-                }
                 prev.name = if zh { "上一个桌面".into() } else { "Previous Desktop".into() };
                 rt.last_snapshot = Some(prev);
-            });
-        } else {
-            with_runtime(|rt| {
-                if rt.cfg.virtual_workspaces {
-                    rt.vws.unpark_all();
-                }
             });
         }
 
@@ -467,11 +443,6 @@ fn do_restore_layout(layout: store::LayoutSnapshot) {
 
         match res {
             Ok(outcome) => {
-                if let Some(new_vws) = outcome.virtual_ws {
-                    with_runtime(|rt| {
-                        rt.vws = new_vws;
-                    });
-                }
                 show_toast(
                     &if zh {
                         format!("\u{2713} 已切换到「{}」· {} ms", layout.name, outcome.elapsed_ms)
@@ -610,53 +581,15 @@ extern "C" fn on_hotkey(hotkey_id: c_uint) {
             with_runtime(|rt| perform_snap(&mut rt.snap_state, SnapAction::ToggleTwoThirds));
         }
         id if (HK_SPACE_SWITCH_BASE + 1..=HK_SPACE_SWITCH_BASE + 9).contains(&id) => {
-            let space_idx = (id - HK_SPACE_SWITCH_BASE) as usize;
+            let space_idx = (id - HK_SPACE_SWITCH_BASE) as c_int;
             std::thread::spawn(move || {
-                let is_virtual = with_runtime(|rt| rt.cfg.virtual_workspaces).unwrap_or(true);
-                if is_virtual {
-                    let res = with_runtime(|rt| {
-                        let cfg = rt.cfg.clone();
-                        let out = rt.vws.switch_to(space_idx, &cfg);
-                        (out, cfg.language.is_zh())
-                    });
-                    if let Some((out, zh)) = res {
-                        let msg = if out.app_names.is_empty() {
-                            if zh {
-                                format!("工作区 {}（空）", out.workspace)
-                            } else {
-                                format!("Workspace {} (empty)", out.workspace)
-                            }
-                        } else {
-                            let joined = out.app_names.join(" · ");
-                            if zh {
-                                format!("工作区 {} · {}", out.workspace, joined)
-                            } else {
-                                format!("Workspace {} · {}", out.workspace, joined)
-                            }
-                        };
-                        show_toast(&msg, 0.9);
-                    }
-                } else {
-                    switch_to_space_index(space_idx as c_int);
-                }
+                switch_to_space_index(space_idx);
             });
         }
         id if (HK_MOVE_TO_WS_BASE + 1..=HK_MOVE_TO_WS_BASE + 9).contains(&id) => {
-            let target_ws = (id - HK_MOVE_TO_WS_BASE) as usize;
+            let target_space = (id - HK_MOVE_TO_WS_BASE) as c_int;
             std::thread::spawn(move || {
-                let res = with_runtime(|rt| {
-                    let cfg = rt.cfg.clone();
-                    let moved = rt.vws.move_focused_window_to(target_ws, &cfg);
-                    (moved, cfg.language.is_zh())
-                });
-                if let Some((Some((app_name, ws)), zh)) = res {
-                    let msg = if zh {
-                        format!("已将「{}」移至工作区 {}", app_name, ws)
-                    } else {
-                        format!("Moved \"{}\" to Workspace {}", app_name, ws)
-                    };
-                    show_toast(&msg, 1.1);
-                }
+                move_focused_app_to_space_index(target_space);
             });
         }
         id if (HK_QUICK_LAUNCH_BASE..HK_QUICK_LAUNCH_BASE + 16).contains(&id) => {
@@ -676,25 +609,79 @@ fn switch_to_space_index(space_idx: c_int) {
     if !(1..=9).contains(&space_idx) {
         return;
     }
-    let ok = unsafe { ss_trigger_native_space_shortcut(space_idx) };
-    if ok == 0 {
-        let displays = read_live_displays();
-        if let Some(d) = displays.first() {
-            if let Some(&sid) = d.space_ids.get((space_idx - 1) as usize) {
-                let wins = read_live_windows_ex(false);
-                let other_pids: std::collections::HashSet<i32> = wins
-                    .iter()
-                    .filter(|w| w.space_id != sid)
-                    .map(|w| w.pid)
-                    .collect();
-                let hint_pid = wins
-                    .iter()
-                    .find(|w| w.space_id == sid && !other_pids.contains(&w.pid))
-                    .map(|w| w.pid)
-                    .unwrap_or(0);
-                unsafe { ss_focus_space_with_hint_pid(sid, space_idx, hint_pid, 900) };
-            }
+    let displays = read_live_displays();
+    let Some(d) = displays.first() else { return };
+    let Some(&sid) = d.space_ids.get((space_idx - 1) as usize) else { return };
+    if d.current_space_id == sid {
+        return;
+    }
+    let wins = read_live_windows_ex(false);
+    let other_pids: std::collections::HashSet<i32> = wins
+        .iter()
+        .filter(|w| w.space_id != sid)
+        .map(|w| w.pid)
+        .collect();
+    let hint_pid = wins
+        .iter()
+        .find(|w| w.space_id == sid && !other_pids.contains(&w.pid))
+        .map(|w| w.pid)
+        .unwrap_or(0);
+    let switched = unsafe { ss_focus_space_with_hint_pid(sid, space_idx, hint_pid, 900) };
+    if switched != 0 {
+        let cur_set: std::collections::HashSet<u64> = [sid].into_iter().collect();
+        if let Some(top_win) = wins
+            .iter()
+            .find(|w| w.space_id == sid && (w.fullscreen || engine::is_real_live_window(w, &cur_set)))
+        {
+            unsafe { ss_focus_window(top_win.pid, top_win.win_id) };
         }
+    }
+}
+
+fn move_focused_app_to_space_index(space_idx: c_int) {
+    if !(1..=9).contains(&space_idx) {
+        return;
+    }
+    let displays = read_live_displays();
+    let Some(d) = displays.first() else { return };
+    let Some(&target_sid) = d.space_ids.get((space_idx - 1) as usize) else { return };
+    let cur_sid = d.current_space_id;
+    if cur_sid == 0 || cur_sid == target_sid {
+        return;
+    }
+    let cfg = with_runtime(|rt| rt.cfg.clone()).unwrap_or_default();
+    let cur_set: std::collections::HashSet<u64> = [cur_sid].into_iter().collect();
+    let wins = read_live_windows_ex(false);
+    let Some(front_win) = wins.iter().find(|w| {
+        w.space_id == cur_sid
+            && !engine::is_ignored_or_skipped(&w.bundle_id, &cfg)
+            && (w.fullscreen || engine::is_real_live_window(w, &cur_set))
+    }) else {
+        return;
+    };
+    let wids: Vec<u32> = wins
+        .iter()
+        .filter(|w| w.pid == front_win.pid && w.space_id == cur_sid)
+        .map(|w| w.win_id)
+        .collect();
+    let moved = unsafe {
+        ss_move_pid_windows_to_space(
+            front_win.pid,
+            wids.as_ptr(),
+            wids.len() as c_int,
+            target_sid,
+            0,
+            250,
+        )
+    };
+    if moved != 0 {
+        let zh = cfg.language.is_zh();
+        let msg = if zh {
+            format!("已将「{}」移至桌面 {}", front_win.app_name, space_idx)
+        } else {
+            format!("Moved \"{}\" to Desktop {}", front_win.app_name, space_idx)
+        };
+        show_toast(&msg, 1.1);
     }
 }
 
@@ -822,7 +809,6 @@ extern "C" fn on_palette_select(row_idx: c_int, cmd_held: c_int, alt_held: c_int
         }
         PaletteAction::Reload => do_reload(),
         PaletteAction::QuitApp => {
-            with_runtime(|rt| rt.vws.restore_all_on_quit());
             unsafe { ss_quit_app() };
         }
         PaletteAction::Noop => {}
@@ -939,7 +925,6 @@ extern "C" fn on_menu(action_id: c_int, idx: c_int) {
             );
         }
         7 => {
-            with_runtime(|rt| rt.vws.restore_all_on_quit());
             unsafe { ss_quit_app() };
         }
         8 => do_set_language(UiLanguage::Zh, true),
@@ -1240,13 +1225,11 @@ fn run_cli(args: &[String]) -> i32 {
             println!("Config directory        : {}", dir.display());
             println!("Accessibility granted   : {}", if ax { "YES" } else { "NO (Enable in System Settings -> Privacy & Security -> Accessibility)" });
             println!(
-                "Workspace engine        : {}",
-                if cfg.virtual_workspaces {
-                    "Virtual Workspaces (SIP-safe, 0ms instant switch, zero CGEventTap)"
-                } else if bridged {
-                    "Native Spaces (SkyLight in-process bridge)"
+                "Multi-Space engine      : {}",
+                if bridged {
+                    "Native SkyLight Multi-Space (SIP-safe SLSProcessAssignToSpace, zero CGEventTap, zero-AX enumeration)"
                 } else {
-                    "Native Spaces (fallback)"
+                    "Native SkyLight Multi-Space (fallback)"
                 }
             );
             println!("Apple Reminders EventKit: {}", rem_str);
@@ -1469,14 +1452,12 @@ fn main() {
     let store = LayoutStore::new(config_dir.clone(), cfg.max_backups);
     let menu_visible = cfg.show_menu_icon;
 
-    let should_prompt = std::env::var("SPACEMUX_NO_PROMPT").is_err();
-    let _ = unsafe { ss_has_accessibility_permission(if should_prompt { 1 } else { 0 }) };
     if cfg.lock_space_order {
         unsafe { ss_lock_mru_spaces_if_needed() };
     }
     sync_auto_launch(cfg.auto_launch);
 
-    append_log(&config_dir, "Spacemux daemon starting");
+    append_log(&config_dir, "Spacemux daemon starting (stealth zero-tap native multi-space)");
 
     let rt = AppRuntime {
         config_dir,
@@ -1488,7 +1469,6 @@ fn main() {
         last_palette_query: String::new(),
         menu_visible,
         last_snapshot: None,
-        vws: VirtualWorkspaceManager::default(),
     };
 
     let _ = RUNTIME.set(Mutex::new(rt));

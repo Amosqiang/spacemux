@@ -160,6 +160,34 @@ int32_t ss_set_finder_window_target(uint32_t win_id, const char *folder_path) {
     }
 }
 
+int32_t ss_set_finder_window_bounds(uint32_t win_id, int32_t x, int32_t y, int32_t w, int32_t h) {
+    if (win_id == 0 || w <= 0 || h <= 0) return 0;
+    @autoreleasepool {
+        int32_t r = x + w;
+        int32_t b = y + h;
+        NSString *src = [NSString stringWithFormat:
+            @"with timeout of 2 seconds\n"
+            @"  tell application \"Finder\"\n"
+            @"    try\n"
+            @"      set bounds of Finder window id %u to {%d, %d, %d, %d}\n"
+            @"      return true\n"
+            @"    on error\n"
+            @"      return false\n"
+            @"    end try\n"
+            @"  end tell\n"
+            @"end timeout",
+            win_id, x, y, r, b];
+        __block NSDictionary *err = nil;
+        __block NSAppleEventDescriptor *res = nil;
+        dispatch_sync(shared_applescript_queue(), ^{
+            NSAppleScript *script = [[NSAppleScript alloc] initWithSource:src];
+            res = [script executeAndReturnError:&err];
+        });
+        if (err || !res) return 0;
+        return [res booleanValue] ? 1 : 0;
+    }
+}
+
 int32_t ss_launch_or_unhide_app(const char *bundle_id, const char *app_path) {
     @autoreleasepool {
         NSString *bid = bundle_id ? [NSString stringWithUTF8String:bundle_id] : @"";
@@ -190,7 +218,7 @@ int32_t ss_launch_or_unhide_app(const char *bundle_id, const char *app_path) {
         dispatch_semaphore_t sem = dispatch_semaphore_create(0);
         __block pid_t launched_pid = -1;
         NSWorkspaceOpenConfiguration *conf = [NSWorkspaceOpenConfiguration configuration];
-        conf.activates = YES;
+        conf.activates = NO;
         [[NSWorkspace sharedWorkspace] openApplicationAtURL:target_url
                                               configuration:conf
                                           completionHandler:^(NSRunningApplication *app, NSError *error) {
@@ -200,7 +228,17 @@ int32_t ss_launch_or_unhide_app(const char *bundle_id, const char *app_path) {
             dispatch_semaphore_signal(sem);
         }];
 
-        dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(6.0 * NSEC_PER_SEC)));
+        dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(20.0 * NSEC_PER_SEC)));
+        if (launched_pid <= 0 && bid.length > 0) {
+            NSArray<NSRunningApplication *> *running = [NSRunningApplication runningApplicationsWithBundleIdentifier:bid];
+            if (running.count == 0) {
+                ss_sleep_ms(350.0);
+                running = [NSRunningApplication runningApplicationsWithBundleIdentifier:bid];
+            }
+            if (running.count > 0) {
+                launched_pid = running[0].processIdentifier;
+            }
+        }
         return launched_pid;
     }
 }
@@ -428,41 +466,13 @@ int32_t ss_set_app_hidden(int32_t pid, int32_t hidden) {
     @autoreleasepool {
         NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
         if (!app) return 0;
-        BOOL ok = NO;
         if (hidden) {
             if (app.isHidden) return 1;
-            ok = [app hide];
-            if (!ok || !app.isHidden) {
-                if (AXIsProcessTrusted()) {
-                    ensure_global_ax_timeout();
-                    AXUIElementRef ax_app = AXUIElementCreateApplication(pid);
-                    if (ax_app) {
-                        AXUIElementSetMessagingTimeout(ax_app, 0.12f);
-                        if (AXUIElementSetAttributeValue(ax_app, kAXHiddenAttribute, kCFBooleanTrue) == kAXErrorSuccess) {
-                            ok = YES;
-                        }
-                        CFRelease(ax_app);
-                    }
-                }
-            }
+            return [app hide] ? 1 : 0;
         } else {
             if (!app.isHidden) return 1;
-            ok = [app unhide];
-            if (!ok || app.isHidden) {
-                if (AXIsProcessTrusted()) {
-                    ensure_global_ax_timeout();
-                    AXUIElementRef ax_app = AXUIElementCreateApplication(pid);
-                    if (ax_app) {
-                        AXUIElementSetMessagingTimeout(ax_app, 0.12f);
-                        if (AXUIElementSetAttributeValue(ax_app, kAXHiddenAttribute, kCFBooleanFalse) == kAXErrorSuccess) {
-                            ok = YES;
-                        }
-                        CFRelease(ax_app);
-                    }
-                }
-            }
+            return [app unhide] ? 1 : 0;
         }
-        return ok ? 1 : 0;
     }
 }
 
@@ -604,8 +614,18 @@ int32_t ss_trigger_quick_launch(const char *target) {
                     if (wid_here == 0) {
                         uint32_t any_wid = find_finder_window_on_space(finder_pid, 0);
                         if (any_wid > 0) {
-                            ss_move_window_to_space(any_wid, cur_sid, 350);
-                            wid_here = any_wid;
+                            if (ss_move_window_to_space(any_wid, cur_sid, 240)) {
+                                wid_here = any_wid;
+                            } else if (ss_count_windows_for_pid(finder_pid) <= 1 &&
+                                       ss_move_pid_windows_to_space(finder_pid, &any_wid, 1, cur_sid, 0, 240)) {
+                                wid_here = any_wid;
+                            } else {
+                                ss_open_finder_window(folderPath.UTF8String);
+                                ss_wait_until(200.0, 15.0, ^BOOL{
+                                    return find_finder_window_on_space(finder_pid, cur_sid) > 0;
+                                });
+                                wid_here = find_finder_window_on_space(finder_pid, cur_sid);
+                            }
                         }
                     }
                     if (wid_here > 0) {

@@ -168,8 +168,6 @@ pub struct Config {
     pub extra_windows_action: ExtraWindowsAction,
     pub close_finder_on_restore: bool,
     pub max_backups: usize,
-    #[serde(default = "default_true")]
-    pub virtual_workspaces: bool,
     pub enable_left_opt_space_switch: bool,
     pub left_opt_space_count: u8,
     pub enable_window_snap: bool,
@@ -191,7 +189,6 @@ impl Default for Config {
             extra_windows_action: ExtraWindowsAction::Keep,
             close_finder_on_restore: true,
             max_backups: 10,
-            virtual_workspaces: true,
             enable_left_opt_space_switch: true,
             left_opt_space_count: 6,
             enable_window_snap: true,
@@ -272,10 +269,7 @@ close_finder_on_restore = true
 # Number of rolling session backups to keep in ~/.config/spacemux/backups/
 max_backups = 10
 
-# Virtual Workspaces mode (AeroSpace-style, SIP-safe, 10ms instant switching, immune to macOS 27.3+ Spaces locks)
-virtual_workspaces = true
-
-# Option + 1..N instant Workspace switching & Shift+Option+1..N move window (Carbon RegisterEventHotKey, zero keystroke monitoring)
+# Option + 1..N instant native Desktop switching & Shift+Option+1..N send app to Desktop (Carbon RegisterEventHotKey, zero keystroke monitoring)
 enable_left_opt_space_switch = true
 left_opt_space_count = 6
 
@@ -440,7 +434,7 @@ mod tests {
 
     #[test]
     fn language_aliases_parse() {
-        let en: Config = toml::from_str("language = \"en\"").unwrap();
+        let en: Config = toml::from_str("language = \"en\"\nvirtual_workspaces = true").unwrap();
         assert_eq!(en.language, UiLanguage::En);
         assert!(!en.language.is_zh());
         let zh: Config = toml::from_str("language = \"zh-cn\"").unwrap();

@@ -146,6 +146,15 @@ uint64_t ss_focused_space_id(void);
 
 int32_t ss_move_window_to_space(uint32_t win_id, uint64_t space_id, int32_t timeout_ms);
 int32_t ss_move_windows_to_space(const uint32_t *win_ids, int32_t count, uint64_t space_id, int32_t timeout_ms);
+int32_t ss_assign_process_to_space(int32_t pid, uint64_t space_id);
+int32_t ss_move_pid_windows_to_space(
+    int32_t pid,
+    const uint32_t *win_ids,
+    int32_t count,
+    uint64_t space_id,
+    int32_t keep_bound,
+    int32_t timeout_ms
+);
 int32_t ss_set_current_space(uint64_t space_id);
 uint64_t ss_window_space_id(uint32_t win_id);
 int32_t ss_focus_space(uint64_t space_id, int32_t space_index_1based, int32_t timeout_ms);
@@ -171,6 +180,7 @@ int32_t ss_query_finder_window_targets(
 );
 int32_t ss_open_finder_window(const char *folder_path);
 int32_t ss_set_finder_window_target(uint32_t win_id, const char *folder_path);
+int32_t ss_set_finder_window_bounds(uint32_t win_id, int32_t x, int32_t y, int32_t w, int32_t h);
 int32_t ss_close_finder_windows_except(const uint32_t *keep_wids, int32_t keep_count);
 int32_t ss_create_new_window_for_pid(int32_t pid);
 int32_t ss_pid_has_any_ax_window(int32_t pid);
