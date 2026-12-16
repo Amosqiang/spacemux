@@ -630,11 +630,11 @@ static NSView *make_group_card(NSRect frame) {
         ? @"锁定桌面空间顺序（禁止 macOS 自动重排桌面 1..9）"
         : @"Lock Mission Control Space order (prevent MRU shuffling)";
 
-    _lblGenSec3.stringValue = isZh ? @"左 Option 极速切换桌面" : @"Left-Option Space Switcher";
+    _lblGenSec3.stringValue = isZh ? @"虚拟工作区极速切换" : @"Virtual Workspace Switcher";
     _chkLeftOpt.title = isZh
-        ? @"启用 左 Option + 1..N 秒切桌面（不占用右 Option）"
-        : @"Enable Left Option + 1..N Space switch (Right untouched)";
-    _lblLeftOptCount.stringValue = isZh ? @"桌面数量:" : @"Spaces:";
+        ? @"Option + 1..N 切工作区 / ⇧⌥1..N 移窗口（零键盘监控）"
+        : @"Option + 1..N switch / ⇧⌥1..N move (zero monitoring)";
+    _lblLeftOptCount.stringValue = isZh ? @"工作区数:" : @"Workspaces:";
     _btnOpenCfg.title = isZh ? @"打开配置目录 (~/.config/spacemux)" : @"Open Config Folder (~/.config/spacemux)";
 
     // Sessions tab

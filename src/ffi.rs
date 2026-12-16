@@ -155,7 +155,6 @@ impl Default for CSettingsModel {
 }
 
 pub type HotkeyCallback = extern "C" fn(hotkey_id: c_uint);
-pub type LeftOptCallback = extern "C" fn(space_index_1based: c_int);
 pub type PaletteQueryCallback = extern "C" fn(mode: c_int, query: *const c_char);
 pub type PaletteSelectCallback = extern "C" fn(row_index: c_int, cmd_held: c_int, alt_held: c_int);
 pub type PaletteDeleteCallback = extern "C" fn(mode: c_int, row_index: c_int, current_query: *const c_char);
@@ -181,6 +180,8 @@ extern "C" {
 
     pub fn ss_move_window_to_space(win_id: c_uint, space_id: c_ulonglong, timeout_ms: c_int) -> c_int;
     pub fn ss_move_windows_to_space(win_ids: *const c_uint, count: c_int, space_id: c_ulonglong, timeout_ms: c_int) -> c_int;
+    pub fn ss_set_current_space(space_id: c_ulonglong) -> c_int;
+    pub fn ss_window_space_id(win_id: c_uint) -> c_ulonglong;
     #[allow(dead_code)]
     pub fn ss_focus_space(space_id: c_ulonglong, space_index_1based: c_int, timeout_ms: c_int) -> c_int;
     pub fn ss_focus_space_with_hint_pid(space_id: c_ulonglong, space_index_1based: c_int, hint_pid: c_int, timeout_ms: c_int) -> c_int;
@@ -216,6 +217,7 @@ extern "C" {
     #[allow(dead_code)]
     pub fn ss_send_cmd_n_to_pid(pid: c_int);
     pub fn ss_hide_or_quit_app(pid: c_int, quit: c_int);
+    pub fn ss_set_app_hidden(pid: c_int, hidden: c_int) -> c_int;
     pub fn ss_trigger_quick_launch(target: *const c_char) -> c_int;
 
     pub fn ss_reminders_auth_status() -> c_int;
@@ -229,7 +231,6 @@ extern "C" {
 
     pub fn ss_clear_hotkeys();
     pub fn ss_register_hotkey(hotkey_id: c_uint, key_code: c_uint, carbon_mods: c_uint) -> c_int;
-    pub fn ss_configure_left_opt_tap(enabled: c_int, max_spaces: c_int);
 
     pub fn ss_show_toast(message: *const c_char, duration_sec: c_double);
     pub fn ss_prompt_save_dialog(summary_body: *const c_char, is_zh: c_int, out_name: *mut c_char, max_len: c_int) -> c_int;
@@ -253,7 +254,6 @@ extern "C" {
 
     pub fn ss_run_app(
         on_hotkey: HotkeyCallback,
-        on_left_opt: LeftOptCallback,
         on_palette_query: PaletteQueryCallback,
         on_palette_select: PaletteSelectCallback,
         on_palette_delete: PaletteDeleteCallback,

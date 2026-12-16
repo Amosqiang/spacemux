@@ -57,6 +57,7 @@ void pump_runloop_ms(double ms);
 int get_cid(void);
 void copy_nsstring(NSString *src, char *dst, size_t cap);
 uint64_t primary_space_for_window(uint32_t wid);
+NSArray<NSDictionary *> *copy_cg_descriptions_for_wids(NSArray<NSNumber *> *wid_nums);
 NSRect usable_cocoa_rect_for_screen(NSScreen *scr);
 CGRect cocoa_to_cg_rect(NSRect r, CGFloat primary_h);
 SLSGetWindowTagsFn resolve_sls_get_window_tags(void);
@@ -68,7 +69,6 @@ void send_escape_key(void);
 
 // Shared callbacks & UI state defined in hotkeys.m
 extern HotkeyCallback g_on_hotkey;
-extern LeftOptCallback g_on_left_opt;
 extern PaletteQueryCallback g_on_palette_query;
 extern PaletteSelectCallback g_on_palette_select;
 extern PaletteDeleteCallback g_on_palette_delete;

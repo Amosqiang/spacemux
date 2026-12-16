@@ -254,7 +254,6 @@ void ss_open_file_in_editor(const char *path) {
 
 void ss_run_app(
     HotkeyCallback on_hotkey,
-    LeftOptCallback on_left_opt,
     PaletteQueryCallback on_palette_query,
     PaletteSelectCallback on_palette_select,
     PaletteDeleteCallback on_palette_delete,
@@ -267,7 +266,6 @@ void ss_run_app(
 ) {
     @autoreleasepool {
         g_on_hotkey = on_hotkey;
-        g_on_left_opt = on_left_opt;
         g_on_palette_query = on_palette_query;
         g_on_palette_select = on_palette_select;
         g_on_palette_delete = on_palette_delete;

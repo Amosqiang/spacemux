@@ -5,6 +5,7 @@ use crate::store::{
     now_iso_utc, summarize_snapshot_i18n, ActiveSpaceRef, DisplayRecord, LayoutSnapshot, Rect,
     WindowEntry,
 };
+use crate::workspace::{VirtualWindow, VirtualWorkspaceManager};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::CString;
 use std::fs::{self, OpenOptions};
@@ -56,6 +57,11 @@ struct FinderTargetInfo {
     rect: Rect,
     path: String,
     title: String,
+}
+
+pub struct RestoreOutcome {
+    pub elapsed_ms: u128,
+    pub virtual_ws: Option<VirtualWorkspaceManager>,
 }
 
 #[derive(Debug, Clone)]
@@ -297,7 +303,13 @@ fn query_finder_targets() -> Result<Vec<FinderTargetInfo>, ()> {
     Ok(out)
 }
 
-fn is_real_live_window(w: &LiveWindow, current_spaces: &HashSet<u64>) -> bool {
+pub(crate) fn is_ignored_or_skipped(bundle_id: &str, cfg: &Config) -> bool {
+    bundle_id.is_empty()
+        || SKIP_BUNDLES.contains(&bundle_id)
+        || cfg.ignore_on_capture.iter().any(|s| s == bundle_id)
+}
+
+pub(crate) fn is_real_live_window(w: &LiveWindow, current_spaces: &HashSet<u64>) -> bool {
     if w.rect.w < 200.0 || w.rect.h < 140.0 {
         return false;
     }
@@ -749,7 +761,11 @@ fn current_spaces_set(displays: &[LiveDisplay]) -> HashSet<u64> {
         .collect()
 }
 
-pub fn restore_snapshot(layout: &LayoutSnapshot, cfg: &Config, config_dir: &Path) -> Result<u128, String> {
+pub fn restore_snapshot(
+    layout: &LayoutSnapshot,
+    cfg: &Config,
+    config_dir: &Path,
+) -> Result<RestoreOutcome, String> {
     let t0 = Instant::now();
     append_log(config_dir, &format!("=== attach/restore {:?}", layout.name));
 
@@ -801,8 +817,27 @@ pub fn restore_snapshot(layout: &LayoutSnapshot, cfg: &Config, config_dir: &Path
         }
     }
 
+    // Snapshot already-running Bundle IDs BEFORE launching so we can detect cold-booted apps (e.g. after Mac reboot)
+    let pre_running_bids: HashSet<String> = {
+        let mut running_buf: Vec<CRunningAppInfo> = unsafe { vec![std::mem::zeroed(); 160] };
+        let count = unsafe { ss_list_running_apps(running_buf.as_mut_ptr(), running_buf.len() as i32) };
+        running_buf
+            .iter()
+            .take(count.max(0) as usize)
+            .map(|a| c_buf_to_string(&a.bundle_id))
+            .filter(|s| !s.is_empty())
+            .collect()
+    };
+
     // Phase 1: Parallel launch/unhide of all required apps, then ensure enough windows per app
     let mut launched_pids: Vec<i32> = vec![-1; app_groups.len()];
+    let mut was_cold_launched: Vec<bool> = vec![false; app_groups.len()];
+    for (i, (bid, _, _, _)) in app_groups.iter().enumerate() {
+        if !bid.is_empty() && !pre_running_bids.contains(bid) {
+            was_cold_launched[i] = true;
+        }
+    }
+
     thread::scope(|scope| {
         let mut handles = Vec::with_capacity(app_groups.len());
         for (bid, path, _, _) in &app_groups {
@@ -818,6 +853,42 @@ pub fn restore_snapshot(layout: &LayoutSnapshot, cfg: &Config, config_dir: &Path
             launched_pids[i] = h.join().unwrap_or(-1);
         }
     });
+
+    // Unified parallel cold-boot readiness wait: heavy apps (Electron, Chrome, Zotero, WeChat)
+    // spawned right after a reboot need several seconds after PID creation before painting their first window.
+    let cold_pids: Vec<i32> = launched_pids
+        .iter()
+        .enumerate()
+        .filter(|&(i, &pid)| pid > 0 && was_cold_launched[i] && app_groups[i].0 != FINDER_BUNDLE)
+        .map(|(_, &pid)| pid)
+        .collect();
+    if !cold_pids.is_empty() {
+        let cold_t0 = Instant::now();
+        let cold_deadline = cold_t0 + Duration::from_millis(8500);
+        let mut ready_pids: HashSet<i32> = HashSet::new();
+        while Instant::now() < cold_deadline && ready_pids.len() < cold_pids.len() {
+            for &pid in &cold_pids {
+                if !ready_pids.contains(&pid) && unsafe { ss_count_windows_for_pid(pid) } > 0 {
+                    ready_pids.insert(pid);
+                }
+            }
+            if ready_pids.len() >= cold_pids.len() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(120));
+        }
+        // Brief settle so newly painted windows finish registering with WindowServer & AX
+        thread::sleep(Duration::from_millis(250));
+        append_log(
+            config_dir,
+            &format!(
+                "  cold-boot wait: {}/{} app(s) ready in {} ms",
+                ready_pids.len(),
+                cold_pids.len(),
+                cold_t0.elapsed().as_millis()
+            ),
+        );
+    }
 
     // Single initial window snapshot (no AX docs needed here) to count existing windows per PID
     let initial_spaces = current_spaces_set(&displays);
@@ -837,6 +908,10 @@ pub fn restore_snapshot(layout: &LayoutSnapshot, cfg: &Config, config_dir: &Path
             continue;
         }
         let mut cur_count = initial_counts.get(&pid).copied().unwrap_or(0);
+        if cur_count == 0 {
+            // Double-check lightweight count in case a cold-booted window appeared just after initial_wins
+            cur_count = unsafe { ss_count_windows_for_pid(pid) }.max(0) as usize;
+        }
 
         // Step 1a: Unminimize any Dock-minimized windows BEFORE opening new ones
         if cur_count < rows.len() {
@@ -883,28 +958,32 @@ pub fn restore_snapshot(layout: &LayoutSnapshot, cfg: &Config, config_dir: &Path
             // Step 1b: If app is running with 0 visible windows, trigger native Dock reopen & poll lightweight count
             if cur_count == 0 && !rows.is_empty() {
                 unsafe { ss_reopen_running_app(c_bid.as_ptr(), c_path.as_ptr()) };
-                let deadline = Instant::now() + Duration::from_millis(1200);
+                let deadline = Instant::now() + Duration::from_millis(1400);
                 while Instant::now() < deadline {
                     thread::sleep(Duration::from_millis(45));
                     cur_count = unsafe { ss_count_windows_for_pid(pid) }.max(0) as usize;
                     if cur_count > 0 {
-                        thread::sleep(Duration::from_millis(35));
+                        thread::sleep(Duration::from_millis(45));
                         break;
                     }
                 }
             }
 
-            // Step 1c: Create additional windows via AX File->New menu item (or Cmd+N fallback) & lightweight poll
-            let missing = rows.len().saturating_sub(cur_count);
-            for _ in 0..missing {
-                let prev_len = cur_count;
-                unsafe { ss_create_new_window_for_pid(pid) };
-                let deadline = Instant::now() + Duration::from_millis(900);
-                while Instant::now() < deadline {
-                    thread::sleep(Duration::from_millis(35));
-                    cur_count = unsafe { ss_count_windows_for_pid(pid) }.max(0) as usize;
-                    if cur_count > prev_len {
-                        break;
+            // Step 1c: Create additional windows via AX File->New menu item (or Cmd+N fallback)
+            // Skip Cmd+N on a cold-launched app that still has 0 windows so we don't spawn duplicate blank windows while it loads
+            let should_spawn_extra = cur_count > 0 || !was_cold_launched[idx];
+            if should_spawn_extra {
+                let missing = rows.len().saturating_sub(cur_count);
+                for _ in 0..missing {
+                    let prev_len = cur_count;
+                    unsafe { ss_create_new_window_for_pid(pid) };
+                    let deadline = Instant::now() + Duration::from_millis(900);
+                    while Instant::now() < deadline {
+                        thread::sleep(Duration::from_millis(35));
+                        cur_count = unsafe { ss_count_windows_for_pid(pid) }.max(0) as usize;
+                        if cur_count > prev_len {
+                            break;
+                        }
                     }
                 }
             }
@@ -999,13 +1078,18 @@ pub fn restore_snapshot(layout: &LayoutSnapshot, cfg: &Config, config_dir: &Path
             let target_sid = resolve_target_space_id(disp, row.space_index);
             let target_abs = absolute_frame(row.frame, disp.frame);
 
-            let in_place = win.space_id == target_sid
-                && win.fullscreen == row.fullscreen
-                && (row.fullscreen || rects_close(win.rect, target_abs, 2.5));
+            let in_place = if cfg.virtual_workspaces {
+                win.fullscreen == row.fullscreen
+                    && (row.fullscreen || rects_close(win.rect, target_abs, 2.5))
+            } else {
+                win.space_id == target_sid
+                    && win.fullscreen == row.fullscreen
+                    && (row.fullscreen || rects_close(win.rect, target_abs, 2.5))
+            };
             in_place_flags[i] = in_place;
 
-            // Only pull off-Space windows that actually need AX resize or un-fullscreen!
-            if !in_place && !win.fullscreen && !row.fullscreen {
+            // Only pull off-Space windows in legacy native-Spaces mode
+            if !cfg.virtual_workspaces && !in_place && !win.fullscreen && !row.fullscreen {
                 if let Some(&vis_sid) = space_to_visible.get(&win.space_id) {
                     if vis_sid != 0 && win.space_id != vis_sid {
                         pull_batches.entry(vis_sid).or_default().push(win.win_id);
@@ -1030,10 +1114,12 @@ pub fn restore_snapshot(layout: &LayoutSnapshot, cfg: &Config, config_dir: &Path
         });
     }
 
-    // Phase 2: Batch-pull ONLY dirty off-Space windows onto their display's visible Space
-    for (vis_sid, wids) in &pull_batches {
-        if !wids.is_empty() {
-            unsafe { ss_move_windows_to_space(wids.as_ptr(), wids.len() as i32, *vis_sid, 450) };
+    // Phase 2: Batch-pull ONLY dirty off-Space windows in legacy native-Spaces mode
+    if !cfg.virtual_workspaces {
+        for (vis_sid, wids) in &pull_batches {
+            if !wids.is_empty() {
+                unsafe { ss_move_windows_to_space(wids.as_ptr(), wids.len() as i32, *vis_sid, 320) };
+            }
         }
     }
 
@@ -1059,6 +1145,7 @@ pub fn restore_snapshot(layout: &LayoutSnapshot, cfg: &Config, config_dir: &Path
                         .or_else(|| td_ref.get(&1))
                         .unwrap();
                     let target_sid = resolve_target_space_id(disp, row.space_index);
+                    let target_abs = absolute_frame(row.frame, disp.frame);
                     let was_in_place = plan.in_place_flags[i];
 
                     if plan.bid == FINDER_BUNDLE {
@@ -1079,12 +1166,11 @@ pub fn restore_snapshot(layout: &LayoutSnapshot, cfg: &Config, config_dir: &Path
                             unsafe { ss_set_window_fullscreen(plan.pid, win.win_id, 0) };
                             thread::sleep(Duration::from_millis(380));
                         }
-                        let abs = absolute_frame(row.frame, disp.frame);
                         batch_wids.push(win.win_id);
-                        batch_rects.push(abs.x);
-                        batch_rects.push(abs.y);
-                        batch_rects.push(abs.w);
-                        batch_rects.push(abs.h);
+                        batch_rects.push(target_abs.x);
+                        batch_rects.push(target_abs.y);
+                        batch_rects.push(target_abs.w);
+                        batch_rects.push(target_abs.h);
                     }
 
                     local_placed.push(PlacedWin {
@@ -1138,7 +1224,138 @@ pub fn restore_snapshot(layout: &LayoutSnapshot, cfg: &Config, config_dir: &Path
         }
     }
 
-    // Warn if snapshot expects more Spaces than currently exist on any display
+    let placed_list = placed_windows.into_inner().unwrap_or_default();
+    let landing_idx = layout.active_space.space_index.max(1);
+
+    // Phase 4 (early for Virtual Workspaces, or standard for Native Spaces): Clean stray Finder & unused apps
+    let cleanup_stray_and_other_apps = || {
+        if cfg.close_finder_on_restore {
+            let finder_pid = plans
+                .iter()
+                .find(|p| p.bid == FINDER_BUNDLE)
+                .map(|p| p.pid);
+            let kept_finder_wids: Vec<u32> = if let Some(fpid) = finder_pid {
+                placed_list
+                    .iter()
+                    .filter(|pw| pw.pid == fpid)
+                    .map(|pw| pw.win_id)
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            unsafe {
+                ss_close_finder_windows_except(
+                    if kept_finder_wids.is_empty() {
+                        std::ptr::null()
+                    } else {
+                        kept_finder_wids.as_ptr()
+                    },
+                    kept_finder_wids.len() as i32,
+                );
+            }
+        }
+
+        if cfg.other_apps_action != OtherAppsAction::None {
+            let keep_alive: HashSet<&str> = cfg.keep_alive_apps.iter().map(|s| s.as_str()).collect();
+            let skip_set: HashSet<&str> = SKIP_BUNDLES.iter().copied().collect();
+            let post_displays = read_live_displays();
+            let post_spaces = current_spaces_set(&post_displays);
+            let pids_with_wins: HashSet<i32> = read_live_windows_ex(false)
+                .into_iter()
+                .filter(|w| is_real_live_window(w, &post_spaces))
+                .map(|w| w.pid)
+                .collect();
+
+            let mut running: Vec<CRunningAppInfo> = unsafe { vec![std::mem::zeroed(); 160] };
+            let count = unsafe { ss_list_running_apps(running.as_mut_ptr(), running.len() as i32) };
+            for app in running.iter().take(count.max(0) as usize) {
+                if app.is_regular == 0 {
+                    continue;
+                }
+                let has_any_win = pids_with_wins.contains(&app.pid)
+                    || unsafe { ss_pid_has_any_ax_window(app.pid) != 0 }
+                    || (app.is_hidden != 0 && cfg.other_apps_action == OtherAppsAction::Quit);
+                if !has_any_win {
+                    continue;
+                }
+                let bid = c_buf_to_string(&app.bundle_id);
+                if bid.is_empty()
+                    || bid == FINDER_BUNDLE
+                    || keep_bundles.contains(&bid)
+                    || keep_alive.contains(bid.as_str())
+                    || skip_set.contains(bid.as_str())
+                {
+                    continue;
+                }
+                let quit_flag = if cfg.other_apps_action == OtherAppsAction::Quit { 1 } else { 0 };
+                unsafe { ss_hide_or_quit_app(app.pid, quit_flag) };
+            }
+        }
+    };
+
+    // Virtual Workspaces fast path (AeroSpace-style, 100% SIP-safe, 0ms instant switching, macOS 27.3+ native!)
+    if cfg.virtual_workspaces {
+        cleanup_stray_and_other_apps();
+
+        let mut restored_vws: Vec<VirtualWindow> = Vec::with_capacity(placed_list.len());
+        for plan in &plans {
+            for (i, (row, _)) in plan.rows.iter().enumerate() {
+                let Some(win) = &plan.assigned[i] else { continue };
+                let disp = target_displays
+                    .get(&row.display_index.max(1))
+                    .or_else(|| target_displays.get(&1))
+                    .unwrap();
+                let target_abs = absolute_frame(row.frame, disp.frame);
+                restored_vws.push(VirtualWindow {
+                    win_id: win.win_id,
+                    pid: plan.pid,
+                    workspace: row.space_index.clamp(1, 9),
+                    display_index: row.display_index.max(1),
+                    z_index: row.z_index,
+                    fullscreen: row.fullscreen,
+                    frame: row.frame,
+                    abs_rect: target_abs,
+                    app_name: if !row.app_name.is_empty() {
+                        row.app_name.clone()
+                    } else {
+                        win.app_name.clone()
+                    },
+                    bundle_id: plan.bid.clone(),
+                    app_path: row.path.clone().or_else(|| {
+                        if win.app_path.is_empty() {
+                            None
+                        } else {
+                            Some(win.app_path.clone())
+                        }
+                    }),
+                    title: if !win.title.is_empty() {
+                        win.title.clone()
+                    } else {
+                        row.title.clone()
+                    },
+                    target: row.target.clone(),
+                });
+            }
+        }
+
+        let mut vws = VirtualWorkspaceManager::default();
+        vws.apply_restored_layout(restored_vws, landing_idx, &fresh_displays);
+
+        let elapsed_ms = t0.elapsed().as_millis();
+        append_log(
+            config_dir,
+            &format!(
+                "=== attach {:?} (virtual workspace {}) complete in {} ms",
+                layout.name, landing_idx, elapsed_ms
+            ),
+        );
+        return Ok(RestoreOutcome {
+            elapsed_ms,
+            virtual_ws: Some(vws),
+        });
+    }
+
+    // Legacy Native Spaces Path (for users who explicitly set virtual_workspaces = false on macOS 13..26)
     let mut warned_missing_space = false;
     for e in &layout.windows {
         if let Some(d) = target_displays.get(&e.display_index.max(1)).or_else(|| target_displays.get(&1)) {
@@ -1157,23 +1374,19 @@ pub fn restore_snapshot(layout: &LayoutSnapshot, cfg: &Config, config_dir: &Path
         }
     }
 
-    // Compute landing Space ID upfront so Phase 3.5 processes non-landing Spaces first
     let disp = target_displays
         .get(&layout.active_space.display_index.max(1))
         .or_else(|| target_displays.get(&1))
         .unwrap();
-    let landing_idx = layout.active_space.space_index.max(1);
     let landing_sid = resolve_target_space_id(disp, landing_idx);
     let initial_focused_sid = unsafe { ss_focused_space_id() };
 
-    // Phase 3.5: Deterministic Back-to-Front Z-Order Stack & Batch Space Dispatch
-    let placed_list = placed_windows.into_inner().unwrap_or_default();
     let mut by_space: BTreeMap<u64, Vec<PlacedWin>> = BTreeMap::new();
     for pw in &placed_list {
         if pw.fullscreen {
             if !pw.was_in_place {
                 if pw.target_sid != 0 {
-                    unsafe { ss_move_window_to_space(pw.win_id, pw.target_sid, 600) };
+                    unsafe { ss_move_window_to_space(pw.win_id, pw.target_sid, 320) };
                 }
                 unsafe { ss_set_window_fullscreen(pw.pid, pw.win_id, 1) };
             }
@@ -1193,20 +1406,18 @@ pub fn restore_snapshot(layout: &LayoutSnapshot, cfg: &Config, config_dir: &Path
 
     for sid in space_order {
         if let Some(wins) = by_space.get_mut(&sid) {
-            // Sort back-to-front (highest z_rank bottom window first, z_index=0 topmost window LAST)
             wins.sort_by_key(|a| std::cmp::Reverse(a.z_rank));
             if space_z_order_already_matches(wins, &initial_z_by_space, sid) {
                 continue;
             }
             if sid == landing_sid {
-                // Batch-dispatch all off-Space windows onto landing_sid in one SkyLight transaction
                 let move_wids: Vec<u32> = wins
                     .iter()
                     .filter(|w| !w.was_in_place && w.target_sid != 0 && w.target_sid != w.vis_sid)
                     .map(|w| w.win_id)
                     .collect();
                 if !move_wids.is_empty() {
-                    unsafe { ss_move_windows_to_space(move_wids.as_ptr(), move_wids.len() as i32, landing_sid, 600) };
+                    unsafe { ss_move_windows_to_space(move_wids.as_ptr(), move_wids.len() as i32, landing_sid, 320) };
                 }
             } else {
                 for w in wins.iter() {
@@ -1217,76 +1428,14 @@ pub fn restore_snapshot(layout: &LayoutSnapshot, cfg: &Config, config_dir: &Path
                         }
                     }
                     if !w.was_in_place && w.target_sid != 0 && w.target_sid != w.vis_sid {
-                        unsafe { ss_move_window_to_space(w.win_id, w.target_sid, 600) };
+                        unsafe { ss_move_window_to_space(w.win_id, w.target_sid, 320) };
                     }
                 }
             }
         }
     }
 
-    // Phase 4: Clean stray Finder windows & handle unused apps
-    if cfg.close_finder_on_restore {
-        let finder_pid = plans
-            .iter()
-            .find(|p| p.bid == FINDER_BUNDLE)
-            .map(|p| p.pid);
-        let kept_finder_wids: Vec<u32> = if let Some(fpid) = finder_pid {
-            placed_list
-                .iter()
-                .filter(|pw| pw.pid == fpid)
-                .map(|pw| pw.win_id)
-                .collect()
-        } else {
-            Vec::new()
-        };
-        unsafe {
-            ss_close_finder_windows_except(
-                if kept_finder_wids.is_empty() {
-                    std::ptr::null()
-                } else {
-                    kept_finder_wids.as_ptr()
-                },
-                kept_finder_wids.len() as i32,
-            );
-        }
-    }
-
-    if cfg.other_apps_action != OtherAppsAction::None {
-        let keep_alive: HashSet<&str> = cfg.keep_alive_apps.iter().map(|s| s.as_str()).collect();
-        let skip_set: HashSet<&str> = SKIP_BUNDLES.iter().copied().collect();
-        let post_displays = read_live_displays();
-        let post_spaces = current_spaces_set(&post_displays);
-        let pids_with_wins: HashSet<i32> = read_live_windows_ex(false)
-            .into_iter()
-            .filter(|w| is_real_live_window(w, &post_spaces))
-            .map(|w| w.pid)
-            .collect();
-
-        let mut running: Vec<CRunningAppInfo> = unsafe { vec![std::mem::zeroed(); 160] };
-        let count = unsafe { ss_list_running_apps(running.as_mut_ptr(), running.len() as i32) };
-        for app in running.iter().take(count.max(0) as usize) {
-            if app.is_regular == 0 {
-                continue;
-            }
-            let has_any_win = pids_with_wins.contains(&app.pid)
-                || unsafe { ss_pid_has_any_ax_window(app.pid) != 0 }
-                || (app.is_hidden != 0 && cfg.other_apps_action == OtherAppsAction::Quit);
-            if !has_any_win {
-                continue;
-            }
-            let bid = c_buf_to_string(&app.bundle_id);
-            if bid.is_empty()
-                || bid == FINDER_BUNDLE
-                || keep_bundles.contains(&bid)
-                || keep_alive.contains(bid.as_str())
-                || skip_set.contains(bid.as_str())
-            {
-                continue;
-            }
-            let quit_flag = if cfg.other_apps_action == OtherAppsAction::Quit { 1 } else { 0 };
-            unsafe { ss_hide_or_quit_app(app.pid, quit_flag) };
-        }
-    }
+    cleanup_stray_and_other_apps();
 
     // Phase 5a: Restore secondary displays' saved active Space (for multi-monitor setups)
     let landing_display_idx = layout.active_space.display_index.max(1);
@@ -1303,12 +1452,11 @@ pub fn restore_snapshot(layout: &LayoutSnapshot, cfg: &Config, config_dir: &Path
                 .get(&sec_sid)
                 .and_then(|wins| wins.last().map(|w| w.pid))
                 .unwrap_or(0);
-            // Pass space_index=0 so we switch this secondary display by space_id/auto-swoosh
             unsafe { ss_focus_space_with_hint_pid(sec_sid, 0, sec_hint_pid, 800) };
         }
     }
 
-    // Phase 5b: Land on saved active Space & replay deterministic back-to-front Z-order stack (skip if already exact!)
+    // Phase 5b: Land on saved active Space & replay deterministic back-to-front Z-order stack
     let off_landing_pids: HashSet<i32> = placed_list
         .iter()
         .filter(|pw| pw.target_sid != landing_sid)
@@ -1324,7 +1472,8 @@ pub fn restore_snapshot(layout: &LayoutSnapshot, cfg: &Config, config_dir: &Path
         })
         .unwrap_or(0);
 
-    if landing_sid != 0 && initial_focused_sid != landing_sid {
+    let cur_focused_sid = unsafe { ss_focused_space_id() };
+    if landing_sid != 0 && cur_focused_sid != landing_sid {
         unsafe { ss_focus_space_with_hint_pid(landing_sid, landing_idx as i32, hint_pid, 1200) };
     }
     if let Some(landing_wins) = by_space.get(&landing_sid) {
@@ -1337,7 +1486,6 @@ pub fn restore_snapshot(layout: &LayoutSnapshot, cfg: &Config, config_dir: &Path
                     thread::sleep(Duration::from_millis(24));
                 }
             }
-            // Final re-assertion on z=0 topmost window defeats delayed async Electron activation IPC
             if landing_wins.len() > 1 {
                 if let Some(top) = landing_wins.last() {
                     thread::sleep(Duration::from_millis(35));
@@ -1352,7 +1500,10 @@ pub fn restore_snapshot(layout: &LayoutSnapshot, cfg: &Config, config_dir: &Path
         config_dir,
         &format!("=== attach {:?} complete in {} ms", layout.name, elapsed_ms),
     );
-    Ok(elapsed_ms)
+    Ok(RestoreOutcome {
+        elapsed_ms,
+        virtual_ws: None,
+    })
 }
 
 pub fn interactive_save_prompt(snap: &LayoutSnapshot, is_zh: bool) -> Option<String> {

@@ -423,6 +423,49 @@ void ss_hide_or_quit_app(int32_t pid, int32_t quit) {
     }
 }
 
+int32_t ss_set_app_hidden(int32_t pid, int32_t hidden) {
+    if (pid <= 0) return 0;
+    @autoreleasepool {
+        NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+        if (!app) return 0;
+        BOOL ok = NO;
+        if (hidden) {
+            if (app.isHidden) return 1;
+            ok = [app hide];
+            if (!ok || !app.isHidden) {
+                if (AXIsProcessTrusted()) {
+                    ensure_global_ax_timeout();
+                    AXUIElementRef ax_app = AXUIElementCreateApplication(pid);
+                    if (ax_app) {
+                        AXUIElementSetMessagingTimeout(ax_app, 0.12f);
+                        if (AXUIElementSetAttributeValue(ax_app, kAXHiddenAttribute, kCFBooleanTrue) == kAXErrorSuccess) {
+                            ok = YES;
+                        }
+                        CFRelease(ax_app);
+                    }
+                }
+            }
+        } else {
+            if (!app.isHidden) return 1;
+            ok = [app unhide];
+            if (!ok || app.isHidden) {
+                if (AXIsProcessTrusted()) {
+                    ensure_global_ax_timeout();
+                    AXUIElementRef ax_app = AXUIElementCreateApplication(pid);
+                    if (ax_app) {
+                        AXUIElementSetMessagingTimeout(ax_app, 0.12f);
+                        if (AXUIElementSetAttributeValue(ax_app, kAXHiddenAttribute, kCFBooleanFalse) == kAXErrorSuccess) {
+                            ok = YES;
+                        }
+                        CFRelease(ax_app);
+                    }
+                }
+            }
+        }
+        return ok ? 1 : 0;
+    }
+}
+
 // ============================================================================
 // Quick Launch (Current-Space Finder, App Library Toggle, Apps / Folders / URL)
 // ============================================================================
@@ -435,9 +478,8 @@ static uint32_t find_finder_window_on_space(pid_t finder_pid, uint64_t space_id)
         if (!sw_ref) return 0;
         NSArray<NSNumber *> *sw_list = CFBridgingRelease(sw_ref);
         if (sw_list.count == 0) return 0;
-        CFArrayRef cg_desc = CGWindowListCreateDescriptionFromArray((__bridge CFArrayRef)sw_list);
-        if (!cg_desc) return 0;
-        NSArray *wins = CFBridgingRelease(cg_desc);
+        NSArray<NSDictionary *> *wins = copy_cg_descriptions_for_wids(sw_list);
+        if (wins.count == 0) return 0;
         for (NSDictionary *w in wins) {
             if ([w[(__bridge NSString *)kCGWindowLayer] intValue] != 0) continue;
             if ([w[(__bridge NSString *)kCGWindowOwnerPID] intValue] != finder_pid) continue;

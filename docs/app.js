@@ -1,9 +1,9 @@
 (() => {
   "use strict";
 
-  const FALLBACK_VERSION = "v0.5.0";
+  const FALLBACK_VERSION = "v0.5.1";
   const FALLBACK_DMG =
-    "https://github.com/Amosqiang/spacemux/releases/download/v0.5.0/Spacemux-v0.5.0-universal.dmg";
+    "https://github.com/Amosqiang/spacemux/releases/download/v0.5.1/Spacemux-v0.5.1-universal.dmg";
 
   const I18N = {
     zh: {
