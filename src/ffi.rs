@@ -167,6 +167,9 @@ pub type LanguageChangeCallback = extern "C" fn(language: c_int);
 
 extern "C" {
     pub fn ss_has_accessibility_permission(prompt: c_int) -> c_int;
+    pub fn ss_has_post_event_access() -> c_int;
+    pub fn ss_is_macos_27_3_or_newer() -> c_int;
+    pub fn ss_coredock_drag_available() -> c_int;
     pub fn ss_bridged_move_available() -> c_int;
     pub fn ss_lock_mru_spaces_if_needed();
 

@@ -61,6 +61,7 @@ NSArray<NSDictionary *> *copy_cg_descriptions_for_wids(NSArray<NSNumber *> *wid_
 NSRect usable_cocoa_rect_for_screen(NSScreen *scr);
 CGRect cocoa_to_cg_rect(NSRect r, CGFloat primary_h);
 SLSGetWindowTagsFn resolve_sls_get_window_tags(void);
+int32_t sls_window_is_titled(int cid, uint32_t wid);
 SLSCopyWindowsWithOptionsAndTagsFn resolve_sls_copy_windows(void);
 SLPSSetFrontProcessFn resolve_slps_set_front(void);
 

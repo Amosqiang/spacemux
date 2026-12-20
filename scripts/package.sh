@@ -4,7 +4,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
-VERSION="${1:-0.5.2}"
+VERSION="${1:-0.5.3}"
 ARCH_LABEL="${2:-universal}"
 BIN_PATH="${3:-target/release/spacemux}"
 
@@ -25,8 +25,21 @@ chmod +x "$APP_DIR/Contents/MacOS/spacemux"
 cp "$ROOT/assets/Info.plist" "$APP_DIR/Contents/Info.plist"
 cp "$ROOT/assets/AppIcon.icns" "$APP_DIR/Contents/Resources/AppIcon.icns"
 
-# Ad-hoc sign bundle so macOS Accessibility & Reminders TCC track a stable identifier
-codesign --force --deep --sign - "$APP_DIR"
+# Prefer a stable code-signing identity so macOS 27.3+ TCC (System & App Protection Override)
+# does not reset permissions on every rebuild. Set CODESIGN_IDENTITY or create a self-signed
+# "Spacemux Local Dev" certificate in Keychain Access; falls back to ad-hoc "-" otherwise.
+SIGN_ID="${CODESIGN_IDENTITY:-}"
+if [ -z "$SIGN_ID" ]; then
+  if security find-identity -v -p codesigning 2>/dev/null | grep -q '"Spacemux Local Dev"'; then
+    SIGN_ID="Spacemux Local Dev"
+  elif security find-identity -v -p codesigning 2>/dev/null | grep -q '"Spacemux Dev"'; then
+    SIGN_ID="Spacemux Dev"
+  else
+    SIGN_ID="-"
+    echo "NOTE: Using ad-hoc signing (-). On macOS 27.3+, create a self-signed 'Spacemux Local Dev' certificate in Keychain Access (or set CODESIGN_IDENTITY) to avoid re-granting System & App Protection Override after every rebuild."
+  fi
+fi
+codesign --force --deep --sign "$SIGN_ID" "$APP_DIR"
 
 ZIP_NAME="Spacemux-v${VERSION}-${ARCH_LABEL}.zip"
 DMG_NAME="Spacemux-v${VERSION}-${ARCH_LABEL}.dmg"

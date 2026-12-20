@@ -1212,6 +1212,9 @@ fn run_cli(args: &[String]) -> i32 {
         }
         "doctor" => {
             let ax = unsafe { ss_has_accessibility_permission(0) } != 0;
+            let post_ev = unsafe { ss_has_post_event_access() } != 0;
+            let is_27_3 = unsafe { ss_is_macos_27_3_or_newer() } != 0;
+            let coredock = unsafe { ss_coredock_drag_available() } != 0;
             let bridged = unsafe { ss_bridged_move_available() } != 0;
             let rem_st = unsafe { ss_reminders_auth_status() };
             let rem_str = match rem_st {
@@ -1223,15 +1226,51 @@ fn run_cli(args: &[String]) -> i32 {
             let wins = read_live_windows();
             println!("=== Spacemux v{} System Check ===", env!("CARGO_PKG_VERSION"));
             println!("Config directory        : {}", dir.display());
-            println!("Accessibility granted   : {}", if ax { "YES" } else { "NO (Enable in System Settings -> Privacy & Security -> Accessibility)" });
-            println!(
-                "Multi-Space engine      : {}",
-                if bridged {
-                    "Native SkyLight Multi-Space (SIP-safe SLSProcessAssignToSpace, zero CGEventTap, zero-AX enumeration)"
-                } else {
-                    "Native SkyLight Multi-Space (fallback)"
-                }
-            );
+            if is_27_3 {
+                println!(
+                    "System & App Override   : {}",
+                    if ax {
+                        "YES"
+                    } else {
+                        "NO (macOS 27.3+: add manually in System Settings -> Privacy & Security -> System & App Protection Override)"
+                    }
+                );
+                println!(
+                    "PostEvent (CGEventPost) : {}",
+                    if post_ev {
+                        "YES"
+                    } else {
+                        "NO (required for per-window CoreDock Space moves & native Space shortcuts)"
+                    }
+                );
+                println!(
+                    "Multi-Space engine      : {}",
+                    if coredock && post_ev {
+                        "macOS 27.3+ SIP-safe CoreDock Drag + Symbolic HotKey (per-window) & SLSProcessAssignToSpace (per-app)"
+                    } else if coredock {
+                        "macOS 27.3+ CoreDock Drag READY (awaiting System & App Protection Override / PostEvent permission); per-app SLSProcessAssignToSpace active"
+                    } else {
+                        "macOS 27.3+ per-app SLSProcessAssignToSpace only (CoreDock drag symbols unavailable)"
+                    }
+                );
+            } else {
+                println!(
+                    "Accessibility granted   : {}",
+                    if ax {
+                        "YES"
+                    } else {
+                        "NO (Enable in System Settings -> Privacy & Security -> Accessibility)"
+                    }
+                );
+                println!(
+                    "Multi-Space engine      : {}",
+                    if bridged {
+                        "Native SkyLight Multi-Space (Bridged per-window + SLSProcessAssignToSpace)"
+                    } else {
+                        "Native SkyLight Multi-Space (fallback)"
+                    }
+                );
+            }
             println!("Apple Reminders EventKit: {}", rem_str);
             println!("Active displays         : {}", displays.len());
             for d in &displays {
@@ -1476,6 +1515,16 @@ fn main() {
         unsafe { ss_set_ui_language(if r.cfg.language.is_zh() { 1 } else { 0 }) };
         register_all_hotkeys(r);
         refresh_menu_bar(r);
+        if unsafe { ss_is_macos_27_3_or_newer() } != 0 && unsafe { ss_has_accessibility_permission(0) } == 0 {
+            // Registers Spacemux under System Settings -> Recently Requested on macOS 27.3+ (no system dialog is shown).
+            let _ = unsafe { ss_has_accessibility_permission(1) };
+            let msg = if r.cfg.language.is_zh() {
+                "macOS 27.3+ 需手动授权：系统设置 → 隐私与安全性 → System & App Protection Override"
+            } else {
+                "macOS 27.3+ permission needed: System Settings -> Privacy & Security -> System & App Protection Override"
+            };
+            show_toast(msg, 5.5);
+        }
     });
 
     unsafe {

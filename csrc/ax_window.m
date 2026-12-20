@@ -245,7 +245,6 @@ int32_t ss_focus_window(int32_t pid, uint32_t win_id) {
         BOOL need_ax_raise = !(slps_front && has_psn);
         if (!need_ax_raise && sid != 0 && owner_cid != 0) {
             SLSCopyWindowsWithOptionsAndTagsFn sls_copy_wins = resolve_sls_copy_windows();
-            SLSGetWindowTagsFn sls_tags = resolve_sls_get_window_tags();
             if (sls_copy_wins) {
                 uint64_t set_tags = 0, clear_tags = 0;
                 CFArrayRef sw_ref = sls_copy_wins(cid, owner_cid, (__bridge CFArrayRef)@[@(sid)], 0x2, &set_tags, &clear_tags);
@@ -255,11 +254,8 @@ int32_t ss_focus_window(int32_t pid, uint32_t win_id) {
                     for (NSNumber *wn in sw_list) {
                         uint32_t w = [wn unsignedIntValue];
                         if (w == 0) continue;
-                        if (sls_tags) {
-                            uint64_t tags[2] = {0, 0};
-                            if (sls_tags(cid, w, tags, 64) == kCGErrorSuccess && (tags[0] & 0x2000ULL) == 0) {
-                                continue;
-                            }
+                        if (!sls_window_is_titled(cid, w)) {
+                            continue;
                         }
                         titled_on_space++;
                         if (titled_on_space > 1) {

@@ -161,6 +161,65 @@ static BridgedPerformFn resolve_bridged_perform(void) {
     return cached;
 }
 
+typedef void (*CoreDockSendDragWindowMessageFn)(int msg, uint32_t wid);
+typedef CGError (*SLSGetSymbolicHotKeyValueFn)(uint32_t key, uint16_t *value, uint16_t *keycode, uint32_t *modifiers);
+typedef bool (*SLSIsSymbolicHotKeyEnabledFn)(uint32_t key);
+typedef CGError (*SLSSetSymbolicHotKeyEnabledFn)(uint32_t key, bool enabled);
+
+static CoreDockSendDragWindowMessageFn resolve_coredock_drag_msg(void) {
+    static dispatch_once_t once;
+    static CoreDockSendDragWindowMessageFn fn = NULL;
+    dispatch_once(&once, ^{
+        fn = (CoreDockSendDragWindowMessageFn)dlsym(RTLD_DEFAULT, "CoreDockSendDragWindowMessage");
+        if (!fn) {
+            void *h = dlopen("/System/Library/Frameworks/ApplicationServices.framework/Frameworks/HIServices.framework/HIServices", RTLD_LAZY);
+            if (h) {
+                fn = (CoreDockSendDragWindowMessageFn)dlsym(h, "CoreDockSendDragWindowMessage");
+            }
+        }
+    });
+    return fn;
+}
+
+static SLSGetSymbolicHotKeyValueFn resolve_sls_get_symbolic_hotkey(void) {
+    static dispatch_once_t once;
+    static SLSGetSymbolicHotKeyValueFn fn = NULL;
+    dispatch_once(&once, ^{
+        fn = (SLSGetSymbolicHotKeyValueFn)dlsym(RTLD_DEFAULT, "SLSGetSymbolicHotKeyValue");
+    });
+    return fn;
+}
+
+static SLSIsSymbolicHotKeyEnabledFn resolve_sls_is_symbolic_hotkey_enabled(void) {
+    static dispatch_once_t once;
+    static SLSIsSymbolicHotKeyEnabledFn fn = NULL;
+    dispatch_once(&once, ^{
+        fn = (SLSIsSymbolicHotKeyEnabledFn)dlsym(RTLD_DEFAULT, "SLSIsSymbolicHotKeyEnabled");
+    });
+    return fn;
+}
+
+static SLSSetSymbolicHotKeyEnabledFn resolve_sls_set_symbolic_hotkey_enabled(void) {
+    static dispatch_once_t once;
+    static SLSSetSymbolicHotKeyEnabledFn fn = NULL;
+    dispatch_once(&once, ^{
+        fn = (SLSSetSymbolicHotKeyEnabledFn)dlsym(RTLD_DEFAULT, "SLSSetSymbolicHotKeyEnabled");
+    });
+    return fn;
+}
+
+int32_t ss_is_macos_27_3_or_newer(void) {
+    static dispatch_once_t once;
+    static int32_t result = 0;
+    dispatch_once(&once, ^{
+        NSOperatingSystemVersion v = [[NSProcessInfo processInfo] operatingSystemVersion];
+        if (v.majorVersion > 27 || (v.majorVersion == 27 && v.minorVersion >= 3)) {
+            result = 1;
+        }
+    });
+    return result;
+}
+
 int32_t ss_has_accessibility_permission(int32_t prompt) {
     if (prompt) {
         NSDictionary *opts = @{(__bridge NSString *)kAXTrustedCheckOptionPrompt : @YES};
@@ -169,7 +228,23 @@ int32_t ss_has_accessibility_permission(int32_t prompt) {
     return AXIsProcessTrusted() ? 1 : 0;
 }
 
+int32_t ss_has_post_event_access(void) {
+    return CGPreflightPostEventAccess() ? 1 : 0;
+}
+
+int32_t ss_coredock_drag_available(void) {
+    return (resolve_coredock_drag_msg() != NULL &&
+            resolve_sls_get_symbolic_hotkey() != NULL &&
+            resolve_sls_is_symbolic_hotkey_enabled() != NULL &&
+            resolve_sls_set_symbolic_hotkey_enabled() != NULL) ? 1 : 0;
+}
+
 int32_t ss_bridged_move_available(void) {
+    // On macOS 27.3+ (26C62), WindowManager unconditionally rejects SLSBridgedMoveWindowsToManagedSpaceOperation.
+    // Report real availability via the SIP-safe CoreDock drag + symbolic hotkey path instead.
+    if (ss_is_macos_27_3_or_newer()) {
+        return ss_coredock_drag_available();
+    }
     if (resolve_bridged_perform() != NULL) return 1;
     void *legacy = dlsym(RTLD_DEFAULT, "SLSMoveWindowsToManagedSpace");
     return legacy != NULL ? 1 : 0;
@@ -364,15 +439,7 @@ static void fill_c_window_info(
     int cid
 ) {
     NSString *win_title = w[(__bridge NSString *)kCGWindowName] ?: @"";
-
-    int32_t is_sls_titled = 1;
-    SLSGetWindowTagsFn sls_tags = resolve_sls_get_window_tags();
-    if (sls_tags) {
-        uint64_t tags[2] = {0, 0};
-        if (sls_tags(cid, wid, tags, 64) == kCGErrorSuccess) {
-            is_sls_titled = ((tags[0] & 0x2000ULL) != 0) ? 1 : 0;
-        }
-    }
+    int32_t is_sls_titled = sls_window_is_titled(cid, wid);
 
     memset(dst, 0, sizeof(CWindowInfo));
     dst->win_id = wid;
@@ -452,6 +519,8 @@ int32_t ss_list_all_windows_ex(CWindowInfo *out_buf, int32_t max_count, int32_t 
             NSMutableDictionary<NSNumber *, NSDictionary *> *cg_by_wid = [NSMutableDictionary dictionaryWithCapacity:desc_list.count];
             for (NSDictionary *w in desc_list) {
                 if ([w[(__bridge NSString *)kCGWindowLayer] intValue] != 0) continue;
+                NSNumber *alphaNum = w[(__bridge NSString *)kCGWindowAlpha];
+                if (alphaNum && [alphaNum doubleValue] <= 0.01) continue;
                 pid_t pid = [w[(__bridge NSString *)kCGWindowOwnerPID] intValue];
                 if (!app_by_pid[@(pid)]) continue;
                 uint32_t wid = [w[(__bridge NSString *)kCGWindowNumber] unsignedIntValue];
@@ -497,6 +566,8 @@ int32_t ss_list_all_windows_ex(CWindowInfo *out_buf, int32_t max_count, int32_t 
         for (NSDictionary *w in wins) {
             if (written >= max_count) break;
             if ([w[(__bridge NSString *)kCGWindowLayer] intValue] != 0) continue;
+            NSNumber *alphaNum = w[(__bridge NSString *)kCGWindowAlpha];
+            if (alphaNum && [alphaNum doubleValue] <= 0.01) continue;
 
             pid_t pid = [w[(__bridge NSString *)kCGWindowOwnerPID] intValue];
             NSRunningApplication *app = app_by_pid[@(pid)];
@@ -534,12 +605,28 @@ int32_t ss_list_all_windows(CWindowInfo *out_buf, int32_t max_count) {
     return ss_list_all_windows_ex(out_buf, max_count, 1);
 }
 
+int32_t sls_window_is_titled(int cid, uint32_t wid) {
+    if (wid == 0) return 0;
+    // On macOS 27.3+ (26C62), WindowServer no longer exposes SLSGetWindowTags bit 0x2000
+    // reliably for foreign-process windows, which dropped all non-fullscreen windows.
+    if (ss_is_macos_27_3_or_newer()) {
+        return 1;
+    }
+    SLSGetWindowTagsFn sls_tags = resolve_sls_get_window_tags();
+    if (!sls_tags) return 1;
+    uint64_t tags[2] = {0, 0};
+    if (sls_tags(cid, wid, tags, 64) == kCGErrorSuccess) {
+        if (tags[0] == 0 && tags[1] == 0) return 1;
+        return ((tags[0] & 0x2000ULL) != 0) ? 1 : 0;
+    }
+    return 1;
+}
+
 int32_t ss_count_windows_for_pid(int32_t target_pid) {
     if (target_pid <= 0) return 0;
     @autoreleasepool {
         int cid = get_cid();
         SLSCopyWindowsWithOptionsAndTagsFn sls_copy_wins = resolve_sls_copy_windows();
-        SLSGetWindowTagsFn sls_tags = resolve_sls_get_window_tags();
         NSArray *managed = CFBridgingRelease(SLSCopyManagedDisplaySpaces(cid));
         if (!sls_copy_wins || managed.count == 0) {
             CFArrayRef cg_list = CGWindowListCopyWindowInfo(kCGWindowListOptionAll, kCGNullWindowID);
@@ -548,6 +635,8 @@ int32_t ss_count_windows_for_pid(int32_t target_pid) {
             int32_t fallback_count = 0;
             for (NSDictionary *w in wins) {
                 if ([w[(__bridge NSString *)kCGWindowLayer] intValue] != 0) continue;
+                NSNumber *alphaNum = w[(__bridge NSString *)kCGWindowAlpha];
+                if (alphaNum && [alphaNum doubleValue] <= 0.01) continue;
                 if ([w[(__bridge NSString *)kCGWindowOwnerPID] intValue] != target_pid) continue;
                 CGRect bounds = CGRectZero;
                 CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)w[(__bridge NSString *)kCGWindowBounds], &bounds);
@@ -584,18 +673,17 @@ int32_t ss_count_windows_for_pid(int32_t target_pid) {
         int32_t count = 0;
         for (NSDictionary *w in desc_list) {
             if ([w[(__bridge NSString *)kCGWindowLayer] intValue] != 0) continue;
+            NSNumber *alphaNum = w[(__bridge NSString *)kCGWindowAlpha];
+            if (alphaNum && [alphaNum doubleValue] <= 0.01) continue;
             if ([w[(__bridge NSString *)kCGWindowOwnerPID] intValue] != target_pid) continue;
             CGRect bounds = CGRectZero;
             CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)w[(__bridge NSString *)kCGWindowBounds], &bounds);
             if (bounds.size.width < 200.0 || bounds.size.height < 140.0) continue;
             uint32_t wid = [w[(__bridge NSString *)kCGWindowNumber] unsignedIntValue];
-            if (sls_tags && wid != 0) {
+            if (wid != 0) {
                 uint64_t sid = primary_space_for_window(wid);
-                if (![fs_spaces containsObject:@(sid)]) {
-                    uint64_t tags[2] = {0, 0};
-                    if (sls_tags(cid, wid, tags, 64) == kCGErrorSuccess && (tags[0] & 0x2000ULL) == 0) {
-                        continue;
-                    }
+                if (![fs_spaces containsObject:@(sid)] && !sls_window_is_titled(cid, wid)) {
+                    continue;
                 }
             }
             count++;
@@ -832,6 +920,126 @@ int32_t ss_set_current_space(uint64_t space_id) {
     }
 }
 
+// Returns 1-based flattened global index among all user Spaces (type == 0), matching Dock's Workspaces1..16 (IDs 118..133).
+static int32_t global_user_space_index_for_sid(int cid, uint64_t target_sid, uint64_t *out_alt_sid_on_same_display) {
+    if (out_alt_sid_on_same_display) *out_alt_sid_on_same_display = 0;
+    NSArray *managed = CFBridgingRelease(SLSCopyManagedDisplaySpaces(cid));
+    int32_t idx = 0;
+    int32_t found_idx = 0;
+    for (NSDictionary *d in managed) {
+        uint64_t first_other_on_disp = 0;
+        BOOL disp_has_target = NO;
+        for (NSDictionary *sp in d[@"Spaces"]) {
+            uint64_t sid = [sp[@"id64"] unsignedLongLongValue];
+            int stype = [sp[@"type"] intValue];
+            if (sid == 0 || stype != 0) continue;
+            idx++;
+            if (sid == target_sid) {
+                found_idx = idx;
+                disp_has_target = YES;
+            } else if (first_other_on_disp == 0) {
+                first_other_on_disp = sid;
+            }
+        }
+        if (disp_has_target) {
+            if (out_alt_sid_on_same_display) *out_alt_sid_on_same_display = first_other_on_disp;
+            return found_idx;
+        }
+    }
+    return 0;
+}
+
+static int32_t post_symbolic_hotkey_hid(uint32_t sym_id) {
+    SLSGetSymbolicHotKeyValueFn get_fn = resolve_sls_get_symbolic_hotkey();
+    SLSIsSymbolicHotKeyEnabledFn is_en_fn = resolve_sls_is_symbolic_hotkey_enabled();
+    SLSSetSymbolicHotKeyEnabledFn set_en_fn = resolve_sls_set_symbolic_hotkey_enabled();
+    if (!get_fn || !is_en_fn || !set_en_fn) return 0;
+    if (!CGPreflightPostEventAccess()) return 0;
+
+    uint16_t val = 0, kc = 0;
+    uint32_t mods = 0;
+    if (get_fn(sym_id, &val, &kc, &mods) != kCGErrorSuccess) {
+        return 0;
+    }
+
+    bool was_enabled = is_en_fn(sym_id);
+    if (!was_enabled) {
+        if (set_en_fn(sym_id, true) != kCGErrorSuccess) {
+            return 0;
+        }
+        ss_sleep_ms(8.0);
+    }
+
+    CGEventSourceRef src = CGEventSourceCreate(kCGEventSourceStateHIDSystemState);
+    CGEventRef down = CGEventCreateKeyboardEvent(src, (CGKeyCode)kc, true);
+    CGEventRef up = CGEventCreateKeyboardEvent(src, (CGKeyCode)kc, false);
+    int32_t posted = 0;
+    if (down && up) {
+        CGEventSetFlags(down, (CGEventFlags)mods);
+        CGEventSetFlags(up, (CGEventFlags)mods);
+        CGEventPost(kCGHIDEventTap, down);
+        ss_sleep_ms(12.0);
+        CGEventPost(kCGHIDEventTap, up);
+        posted = 1;
+    }
+    if (down) CFRelease(down);
+    if (up) CFRelease(up);
+    if (src) CFRelease(src);
+
+    if (!was_enabled) {
+        ss_sleep_ms(18.0);
+        set_en_fn(sym_id, false);
+    }
+    return posted;
+}
+
+// SIP-safe per-window cross-Space move for macOS 27.3+ (26C62):
+// Arms Dock's dragWindow via CoreDockSendDragWindowMessage(1, wid), triggers the target Space's
+// Workspaces1..16 symbolic hotkey so Dock moves the single window via its own universal-owner
+// connection, and always clears dragWindow with CoreDockSendDragWindowMessage(2, wid).
+static int32_t move_single_window_via_coredock_drag(int cid, uint32_t wid, uint64_t target_sid, double timeout_ms) {
+    CoreDockSendDragWindowMessageFn drag_fn = resolve_coredock_drag_msg();
+    if (!drag_fn || !ss_coredock_drag_available() || !CGPreflightPostEventAccess()) return 0;
+    if (SLSSpaceGetType(cid, target_sid) != 0) return 0;
+
+    uint64_t alt_sid = 0;
+    int32_t target_global_idx = global_user_space_index_for_sid(cid, target_sid, &alt_sid);
+    if (target_global_idx < 1 || target_global_idx > 16) return 0;
+
+    CFStringRef disp_uuid = SLSCopyManagedDisplayForSpace(cid, target_sid);
+    if (!disp_uuid) return 0;
+
+    // Dock's switchToUserSpace: returns early if target_sid == currentDisplaySpace.
+    // Bounce briefly to another user Space on the same display first if pulling a hidden window onto the active Space.
+    if (SLSManagedDisplayGetCurrentSpace(cid, disp_uuid) == target_sid && alt_sid != 0) {
+        int32_t alt_idx = global_user_space_index_for_sid(cid, alt_sid, NULL);
+        if (alt_idx >= 1 && alt_idx <= 16) {
+            if (post_symbolic_hotkey_hid((uint32_t)(117 + alt_idx))) {
+                ss_wait_until(420.0, 10.0, ^BOOL{
+                    return SLSManagedDisplayGetCurrentSpace(cid, disp_uuid) == alt_sid;
+                });
+                ss_sleep_ms(30.0);
+            }
+        }
+    }
+
+    double wait_limit = timeout_ms > 550.0 ? timeout_ms : 550.0;
+    BOOL moved = NO;
+    drag_fn(1, wid);
+    ss_sleep_ms(10.0);
+    if (post_symbolic_hotkey_hid((uint32_t)(117 + target_global_idx))) {
+        moved = ss_wait_until(wait_limit, 10.0, ^BOOL{
+            return primary_space_for_window(wid) == target_sid;
+        });
+    }
+    // Guaranteed cleanup on every path so Dock never retains dragWindow != 0.
+    drag_fn(2, wid);
+    ss_sleep_ms(20.0);
+
+    CFRelease(disp_uuid);
+    return moved ? 1 : 0;
+}
+
 int32_t ss_move_windows_to_space(const uint32_t *win_ids, int32_t count, uint64_t space_id, int32_t timeout_ms) {
     if (!win_ids || count <= 0 || space_id == 0) return 0;
     @autoreleasepool {
@@ -852,6 +1060,22 @@ int32_t ss_move_windows_to_space(const uint32_t *win_ids, int32_t count, uint64_
         if (SLSGetWindowOwner(cid, last_wid, &owner_cid) == kCGErrorSuccess &&
             SLSGetConnectionPSN(owner_cid, &psn) == kCGErrorSuccess) {
             has_psn = YES;
+        }
+
+        // macOS 27.3+ (26C62): WindowManager unconditionally rejects SLSBridgedMoveWindowsToManagedSpaceOperation.
+        // Route directly through the SIP-safe CoreDock drag + symbolic hotkey path with zero WindowManager rejection logs.
+        if (ss_is_macos_27_3_or_newer()) {
+            double per_win_timeout = timeout_ms > 0 ? (double)timeout_ms : 550.0;
+            BOOL all_moved = YES;
+            for (NSNumber *wn in to_move) {
+                if (!move_single_window_via_coredock_drag(cid, [wn unsignedIntValue], space_id, per_win_timeout)) {
+                    all_moved = NO;
+                }
+            }
+            if (has_psn && all_moved) {
+                SLSSpaceSetFrontPSN(cid, space_id, &psn);
+            }
+            return all_moved ? 1 : 0;
         }
 
         BridgedPerformFn bridged = resolve_bridged_perform();
@@ -961,8 +1185,14 @@ static int32_t ss_trigger_symbolic_hotkey(int32_t symbolic_id) {
 }
 
 int32_t ss_trigger_native_space_shortcut(int32_t space_index_1based) {
-    if (space_index_1based < 1 || space_index_1based > 10) return 0;
-    return ss_trigger_symbolic_hotkey(117 + space_index_1based);
+    if (space_index_1based < 1 || space_index_1based > 16) return 0;
+    if (post_symbolic_hotkey_hid((uint32_t)(117 + space_index_1based))) {
+        return 1;
+    }
+    if (space_index_1based <= 10) {
+        return ss_trigger_symbolic_hotkey(117 + space_index_1based);
+    }
+    return 0;
 }
 
 static AXUIElementRef find_ax_by_identifier(AXUIElementRef root, NSString *ident, int depth) {

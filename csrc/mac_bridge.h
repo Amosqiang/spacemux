@@ -134,6 +134,9 @@ typedef void (*SessionActionCallback)(int32_t action_id, const char *session_nam
 typedef void (*LanguageChangeCallback)(int32_t language);
 
 int32_t ss_has_accessibility_permission(int32_t prompt);
+int32_t ss_has_post_event_access(void);
+int32_t ss_is_macos_27_3_or_newer(void);
+int32_t ss_coredock_drag_available(void);
 int32_t ss_bridged_move_available(void);
 void ss_lock_mru_spaces_if_needed(void);
 

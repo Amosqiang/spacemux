@@ -509,6 +509,12 @@ pub fn capture_snapshot(cfg: &Config) -> Result<LayoutSnapshot, String> {
 pub fn perform_snap(state: &mut SnapState, action: SnapAction) {
     if unsafe { ss_has_accessibility_permission(0) } == 0 {
         let _ = unsafe { ss_has_accessibility_permission(1) };
+        if unsafe { ss_is_macos_27_3_or_newer() } != 0 {
+            show_toast(
+                "请在「系统设置 → 隐私与安全性 → System & App Protection Override」中手动添加 Spacemux",
+                4.5,
+            );
+        }
         return;
     }
     let mut fw: CFocusedWindowInfo = unsafe { std::mem::zeroed() };
@@ -1404,14 +1410,15 @@ pub fn restore_snapshot(
                 }
             }
             let mut any_per_win_failed = false;
+            let move_timeout = if unsafe { ss_is_macos_27_3_or_newer() } != 0 { 600 } else { 220 };
             for (tsid, wids) in per_target {
-                let ok = unsafe { ss_move_windows_to_space(wids.as_ptr(), wids.len() as i32, tsid, 220) };
+                let ok = unsafe { ss_move_windows_to_space(wids.as_ptr(), wids.len() as i32, tsid, move_timeout) };
                 if ok == 0 {
                     any_per_win_failed = true;
                 }
             }
-            // On macOS 27.3+ with SIP enabled, per-window SkyLight move returns 0 while
-            // per-process SLSProcessAssignToSpace succeeds in 0.1ms — ensure the app is never stranded on Space 1!
+            // Fallback if per-window move (CoreDock drag on 27.3+, or bridged move on <27.3) failed
+            // (e.g. PostEvent permission not yet granted in System & App Protection Override).
             if any_per_win_failed && !all_assigned_wids.is_empty() {
                 if let Some(psid) = plan.primary_space_sid {
                     let keep_bound = if plan.any_wechat_login_dialog { 1 } else { 0 };
