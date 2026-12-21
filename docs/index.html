@@ -37,7 +37,7 @@
       <a class="brand" href="#top" aria-label="Spacemux Home">
         <img src="./assets/icon-512.png" alt="Spacemux Icon" class="brand-icon" width="32" height="32" />
         <span class="brand-name">Spacemux</span>
-        <span class="version-pill" id="nav-version">v0.5.3</span>
+        <span class="version-pill" id="nav-version">v0.5.4</span>
       </a>
 
       <nav class="nav-links" aria-label="Primary Navigation">
@@ -92,14 +92,14 @@
           </div>
 
           <div class="cta-buttons">
-            <a class="btn-primary" id="dmg-download-btn" href="https://github.com/Amosqiang/spacemux/releases/download/v0.5.3/Spacemux-v0.5.3-universal.dmg">
+            <a class="btn-primary" id="dmg-download-btn" href="https://github.com/Amosqiang/spacemux/releases/download/v0.5.4/Spacemux-v0.5.4-universal.dmg">
               <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
                 <polyline points="7 10 12 15 17 10"/>
                 <line x1="12" y1="15" x2="12" y2="3"/>
               </svg>
               <span data-i18n="hero.download">下载 Universal .dmg</span>
-              <span class="btn-tag" id="dmg-version-tag">v0.5.3</span>
+              <span class="btn-tag" id="dmg-version-tag">v0.5.4</span>
             </a>
 
             <a class="btn-secondary" href="https://github.com/Amosqiang/spacemux/releases/latest" target="_blank" rel="noopener noreferrer" data-i18n="hero.releases">
@@ -340,8 +340,8 @@
                 <path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M8 14h8"/>
               </svg>
             </div>
-            <h3 data-i18n="features.f3Title">左 Option + 1..6 硬件级切桌面</h3>
-            <p data-i18n="features.f3Desc">通过硬件级 CGEventTap 仅拦截左侧 Option 键瞬切桌面 1–6，右侧 Option 100% 原封不动留给符号输入或语音键。</p>
+            <h3 data-i18n="features.f3Title">Option + 1..6 零监控秒切桌面</h3>
+            <p data-i18n="features.f3Desc">基于原生 Carbon RegisterEventHotKey 实现 ⌥1–6 瞬切桌面与 ⇧⌥1–6 移动当前窗口，彻底告别全局 CGEventTap 键盘监控。</p>
           </article>
 
           <article class="bento-card glass">
@@ -509,8 +509,8 @@
                 <td data-i18n="shortcuts.s7">一键开关 macOS 原生应用库（Apps.app / Launchpad）</td>
               </tr>
               <tr>
-                <td><kbd>Left ⌥</kbd> + <kbd>1</kbd>–<kbd>6</kbd></td>
-                <td data-i18n="shortcuts.s8">硬件级瞬切桌面 1–6（右侧 Option 键完全不受影响）</td>
+                <td><kbd>⌥</kbd> + <kbd>1</kbd>–<kbd>6</kbd> / <kbd>⇧⌥</kbd> + <kbd>1</kbd>–<kbd>6</kbd></td>
+                <td data-i18n="shortcuts.s8">瞬切桌面 1–6 或将当前窗口移至指定桌面（零键盘监控）</td>
               </tr>
               <tr>
                 <td><kbd>⌥</kbd><kbd>⌘</kbd><kbd>←</kbd>/<kbd>→</kbd>/<kbd>↑</kbd>/<kbd>↓</kbd>/<kbd>↩</kbd></td>
@@ -535,7 +535,7 @@
           <p data-i18n="cta.desc">免费开源，支持 macOS 13 Ventura 及以上版本（Apple Silicon &amp; Intel Universal）。</p>
           <div class="cta-buttons">
             <button type="button" class="btn-primary" data-copy-text="brew install --cask Amosqiang/tap/spacemux" data-i18n="cta.copyBrew">复制 Homebrew 安装命令</button>
-            <a class="btn-secondary" id="bottom-dmg-btn" href="https://github.com/Amosqiang/spacemux/releases/download/v0.5.3/Spacemux-v0.5.3-universal.dmg" data-i18n="cta.downloadDmg">下载最新 .dmg</a>
+            <a class="btn-secondary" id="bottom-dmg-btn" href="https://github.com/Amosqiang/spacemux/releases/download/v0.5.4/Spacemux-v0.5.4-universal.dmg" data-i18n="cta.downloadDmg">下载最新 .dmg</a>
             <a class="btn-secondary" href="https://github.com/Amosqiang/spacemux" target="_blank" rel="noopener noreferrer" data-i18n="cta.star">前往 GitHub Star</a>
           </div>
         </div>

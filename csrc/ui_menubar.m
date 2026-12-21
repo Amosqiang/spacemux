@@ -32,9 +32,19 @@
 - (void)onMenuItem:(NSMenuItem *)sender {
     int32_t tag = (int32_t)sender.tag;
     if (tag >= 2000) {
-        if (g_on_menu) g_on_menu(200, tag - 2000);
+        NSString *name = [sender.representedObject isKindOfClass:[NSString class]] ? sender.representedObject : nil;
+        if (name.length > 0 && g_on_session_action) {
+            g_on_session_action(1, [name UTF8String]);
+        } else if (g_on_menu) {
+            g_on_menu(200, tag - 2000);
+        }
     } else if (tag >= 1000) {
-        if (g_on_menu) g_on_menu(100, tag - 1000);
+        NSString *name = [sender.representedObject isKindOfClass:[NSString class]] ? sender.representedObject : nil;
+        if (name.length > 0 && g_on_session_action) {
+            g_on_session_action(0, [name UTF8String]);
+        } else if (g_on_menu) {
+            g_on_menu(100, tag - 1000);
+        }
     } else if (g_on_menu) {
         g_on_menu(tag, 0);
     }
@@ -136,6 +146,7 @@ void ss_update_menu_state(
                 }
                 it.image = menu_sf_icon(@"macwindow");
                 it.target = g_app_delegate;
+                it.representedObject = nameList[i];
                 it.tag = (NSInteger)(1000 + i);
                 [sessSub addItem:it];
             }
@@ -157,6 +168,7 @@ void ss_update_menu_state(
             for (NSUInteger i = 0; i < nameList.count; i++) {
                 NSMenuItem *dit = [[NSMenuItem alloc] initWithTitle:nameList[i] action:@selector(onMenuItem:) keyEquivalent:@""];
                 dit.target = g_app_delegate;
+                dit.representedObject = nameList[i];
                 dit.tag = (NSInteger)(2000 + i);
                 [delSub addItem:dit];
             }

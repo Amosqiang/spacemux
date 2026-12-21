@@ -1,9 +1,9 @@
 (() => {
   "use strict";
 
-  const FALLBACK_VERSION = "v0.5.3";
+  const FALLBACK_VERSION = "v0.5.4";
   const FALLBACK_DMG =
-    "https://github.com/Amosqiang/spacemux/releases/download/v0.5.3/Spacemux-v0.5.3-universal.dmg";
+    "https://github.com/Amosqiang/spacemux/releases/download/v0.5.4/Spacemux-v0.5.4-universal.dmg";
 
   const I18N = {
     zh: {
@@ -56,9 +56,9 @@
       "features.f2Title": "原生 4 标签设置与快捷键录制",
       "features.f2Desc":
         "内置纯中文 / 纯英文一键切换、可视化快捷键录制器、独立会话管理页与深色 HUD 面板，并支持隐藏菜单栏图标。",
-      "features.f3Title": "左 Option + 1..6 硬件级切桌面",
+      "features.f3Title": "Option + 1..6 零监控秒切桌面",
       "features.f3Desc":
-        "通过硬件级 CGEventTap 仅拦截左侧 Option 键瞬切桌面 1–6，右侧 Option 100% 原封不动留给符号输入或语音键。",
+        "基于原生 Carbon RegisterEventHotKey 实现 ⌥1–6 瞬切桌面与 ⇧⌥1–6 移动当前窗口，彻底告别全局 CGEventTap 键盘监控。",
       "features.f4Title": "当前桌面瞬启（⌥⌘W 访达 & ⌘L 应用库）",
       "features.f4Desc":
         "在当前桌面直接唤出 ~/Downloads 访达窗口，告别 macOS 自动跳去其他桌面的烦恼；支持 ⌘L 切换应用库及无限自定义热键。",
@@ -94,7 +94,7 @@
       "shortcuts.s5": "呼出 EventKit 极速提醒输入框（<2ms 直写 Apple 提醒事项）",
       "shortcuts.s6": "在当前桌面直接打开 / 聚焦访达（~/Downloads），绝不跨桌面跳转",
       "shortcuts.s7": "一键开关 macOS 原生应用库（Apps.app / Launchpad）",
-      "shortcuts.s8": "硬件级瞬切桌面 1–6（右侧 Option 键完全不受影响）",
+      "shortcuts.s8": "瞬切桌面 1–6 或将当前窗口移至指定桌面（零键盘监控）",
       "shortcuts.s9": "0ms 四向半屏与最大化分屏（支持多显示器连续跨屏）",
       "shortcuts.s10": "1/3 与 2/3 窗口宽度循环切换",
       "cta.title": "10 秒上手，把多桌面秩序交还给肌肉记忆",
@@ -159,9 +159,9 @@
       "features.f2Title": "Native 4-Tab Settings & Visual Shortcut Recorder",
       "features.f2Desc":
         "1-click pure English or Chinese UI switch, visual Shortcut Recorder, dedicated Sessions manager tab, dark HUD palette, and hideable menu bar icon.",
-      "features.f3Title": "Hardware-Level Left Option + 1..6 Space Switch",
+      "features.f3Title": "Zero-Monitoring Option + 1..6 Space Switch",
       "features.f3Desc":
-        "CGEventTap intercepts only Left Option to jump directly to Desktop 1–6, leaving Right Option 100% untouched for typing symbols or dictation.",
+        "Native Carbon RegisterEventHotKey switches Desktop 1–6 (⌥1–6) and moves the focused window (⇧⌥1–6) with zero CGEventTap keystroke monitoring.",
       "features.f4Title": "Quick Launch on Current Space (⌥⌘W Finder & ⌘L Apps)",
       "features.f4Desc":
         "Summon Finder (~/Downloads) right on your current Space without macOS jumping you away, toggle native App Library, and add unlimited custom hotkeys.",
@@ -199,7 +199,7 @@
       "shortcuts.s5": "Quick Add to Apple Reminders via EventKit (<2ms)",
       "shortcuts.s6": "Open / focus Finder (~/Downloads) on current Space",
       "shortcuts.s7": "Toggle macOS native App Library (Apps.app / Launchpad)",
-      "shortcuts.s8": "Switch to Desktop 1–6 (Right Option untouched)",
+      "shortcuts.s8": "Switch to Desktop 1–6 or move focused window (zero keystroke monitoring)",
       "shortcuts.s9": "0ms window tiling (Left/Right/Top/Bottom/Maximize)",
       "shortcuts.s10": "Cycle 1/3 and 2/3 window widths",
       "cta.title": "10 Seconds to Install. Milliseconds to Switch.",

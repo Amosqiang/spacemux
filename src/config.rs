@@ -323,17 +323,28 @@ enabled = true
 }
 
 impl Config {
-    pub fn load_or_create(dir: &Path) -> Self {
+    pub fn load_or_create_with_status(dir: &Path) -> (Self, Option<String>) {
         let _ = fs::create_dir_all(dir);
         let path = dir.join("config.toml");
         if !path.exists() {
             let _ = fs::write(&path, default_config_template());
-            return Self::default();
+            return (Self::default(), None);
         }
         match fs::read_to_string(&path) {
-            Ok(raw) => toml::from_str(&raw).unwrap_or_default(),
-            Err(_) => Self::default(),
+            Ok(raw) => match toml::from_str(&raw) {
+                Ok(cfg) => (cfg, None),
+                Err(e) => {
+                    let backup = dir.join("config.toml.broken");
+                    let _ = fs::copy(&path, &backup);
+                    (Self::default(), Some(e.to_string()))
+                }
+            },
+            Err(e) => (Self::default(), Some(e.to_string())),
         }
+    }
+
+    pub fn load_or_create(dir: &Path) -> Self {
+        Self::load_or_create_with_status(dir).0
     }
 
     pub fn save_to_dir(&self, dir: &Path) -> Result<(), String> {

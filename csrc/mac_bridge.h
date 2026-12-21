@@ -94,6 +94,7 @@ typedef struct {
     int32_t auto_launch;
     int32_t show_menu_icon;
     int32_t other_apps_mode; // 0 = Quit, 1 = Hide, 2 = None
+    int32_t extra_windows_mode; // 0 = Keep, 1 = Minimize, 2 = Close
     int32_t close_finder_on_restore;
     int32_t lock_space_order;
     int32_t enable_left_opt_space_switch;

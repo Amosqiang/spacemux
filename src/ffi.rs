@@ -120,6 +120,7 @@ pub struct CSettingsModel {
     pub auto_launch: c_int,
     pub show_menu_icon: c_int,
     pub other_apps_mode: c_int,
+    pub extra_windows_mode: c_int,
     pub close_finder_on_restore: c_int,
     pub lock_space_order: c_int,
     pub enable_left_opt_space_switch: c_int,

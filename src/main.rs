@@ -10,8 +10,8 @@ mod store;
 
 use autolaunch::sync_auto_launch;
 use config::{
-    default_config_dir, default_config_template, Config, OtherAppsAction, QuickLaunchItem,
-    UiLanguage,
+    default_config_dir, default_config_template, Config, ExtraWindowsAction, OtherAppsAction,
+    QuickLaunchItem, UiLanguage,
 };
 use engine::{
     append_log, capture_snapshot, interactive_save_prompt, perform_snap, read_live_displays,
@@ -53,6 +53,7 @@ const HK_QUICK_LAUNCH_BASE: u32 = 100; // 100..115 -> quick_launch[0..16]
 struct AppRuntime {
     config_dir: PathBuf,
     cfg: Config,
+    config_parse_error: Option<String>,
     store: LayoutStore,
     snap_state: SnapState,
     palette_rows: Vec<PaletteRow>,
@@ -78,46 +79,35 @@ fn is_zh_ui() -> bool {
     with_runtime(|rt| rt.cfg.language.is_zh()).unwrap_or(true)
 }
 
-fn register_all_hotkeys(rt: &AppRuntime) {
+fn register_all_hotkeys(rt: &AppRuntime) -> Vec<String> {
     unsafe { ss_clear_hotkeys() };
-
-    if let Some((kc, mods)) = parse_combo(&rt.cfg.hotkeys.effective_save()) {
-        unsafe { ss_register_hotkey(HK_SAVE, kc, mods) };
-    }
-    if let Some((kc, mods)) = parse_combo(&rt.cfg.hotkeys.effective_palette()) {
-        unsafe { ss_register_hotkey(HK_PALETTE, kc, mods) };
-    }
-    if let Some((kc, mods)) = parse_combo(&rt.cfg.hotkeys.effective_delete()) {
-        unsafe { ss_register_hotkey(HK_DELETE, kc, mods) };
-    }
-    if let Some((kc, mods)) = parse_combo(&rt.cfg.hotkeys.effective_reload()) {
-        unsafe { ss_register_hotkey(HK_RELOAD, kc, mods) };
-    }
-    if let Some((kc, mods)) = parse_combo(&rt.cfg.hotkeys.effective_reminder()) {
-        unsafe { ss_register_hotkey(HK_REMINDER, kc, mods) };
-    }
-
-    let lmods = parse_carbon_mods(&rt.cfg.hotkeys.layout_mods);
-    for slot in 1..=rt.cfg.hotkeys.max_slots.min(9) {
-        if let Some(kc) = mac_keycode(&slot.to_string()) {
-            unsafe { ss_register_hotkey(HK_SLOT_BASE + slot as u32, kc, lmods) };
+    let mut conflicts = Vec::new();
+    let mut reg = |label: String, id: u32, spec: &[String]| {
+        if let Some((kc, mods)) = parse_combo(spec) {
+            if unsafe { ss_register_hotkey(id, kc, mods) } == 0 {
+                conflicts.push(format!("{} ({})", label, pretty_combo(spec)));
+            }
         }
-    }
+    };
+
+    reg("save".into(), HK_SAVE, &rt.cfg.hotkeys.effective_save());
+    reg("palette".into(), HK_PALETTE, &rt.cfg.hotkeys.effective_palette());
+    reg("delete".into(), HK_DELETE, &rt.cfg.hotkeys.effective_delete());
+    reg("reload".into(), HK_RELOAD, &rt.cfg.hotkeys.effective_reload());
+    reg("reminder".into(), HK_REMINDER, &rt.cfg.hotkeys.effective_reminder());
 
     if rt.cfg.enable_window_snap {
         let bindings = [
-            (HK_SNAP_LEFT, &rt.cfg.snap_keys.left_half),
-            (HK_SNAP_RIGHT, &rt.cfg.snap_keys.right_half),
-            (HK_SNAP_TOP, &rt.cfg.snap_keys.top_half),
-            (HK_SNAP_BOTTOM, &rt.cfg.snap_keys.bottom_half),
-            (HK_SNAP_MAX, &rt.cfg.snap_keys.maximize),
-            (HK_SNAP_THIRD, &rt.cfg.snap_keys.toggle_third),
-            (HK_SNAP_TWO_THIRDS, &rt.cfg.snap_keys.toggle_two_thirds),
+            ("snap.left_half", HK_SNAP_LEFT, &rt.cfg.snap_keys.left_half),
+            ("snap.right_half", HK_SNAP_RIGHT, &rt.cfg.snap_keys.right_half),
+            ("snap.top_half", HK_SNAP_TOP, &rt.cfg.snap_keys.top_half),
+            ("snap.bottom_half", HK_SNAP_BOTTOM, &rt.cfg.snap_keys.bottom_half),
+            ("snap.maximize", HK_SNAP_MAX, &rt.cfg.snap_keys.maximize),
+            ("snap.toggle_third", HK_SNAP_THIRD, &rt.cfg.snap_keys.toggle_third),
+            ("snap.toggle_two_thirds", HK_SNAP_TWO_THIRDS, &rt.cfg.snap_keys.toggle_two_thirds),
         ];
-        for (id, spec) in bindings {
-            if let Some((kc, mods)) = parse_combo(spec) {
-                unsafe { ss_register_hotkey(id, kc, mods) };
-            }
+        for (name, id, spec) in bindings {
+            reg(name.into(), id, spec);
         }
     }
 
@@ -125,8 +115,15 @@ fn register_all_hotkeys(rt: &AppRuntime) {
         if !ql.enabled {
             continue;
         }
-        if let Some((kc, mods)) = parse_combo(&ql.keys) {
-            unsafe { ss_register_hotkey(HK_QUICK_LAUNCH_BASE + idx as u32, kc, mods) };
+        reg(ql.name.clone(), HK_QUICK_LAUNCH_BASE + idx as u32, &ql.keys);
+    }
+
+    let lmods = parse_carbon_mods(&rt.cfg.hotkeys.layout_mods);
+    for slot in 1..=rt.cfg.hotkeys.max_slots.min(9) {
+        if let Some(kc) = mac_keycode(&slot.to_string()) {
+            if unsafe { ss_register_hotkey(HK_SLOT_BASE + slot as u32, kc, lmods) } == 0 {
+                conflicts.push(format!("slot {} ({}{})", slot, pretty_mods(&rt.cfg.hotkeys.layout_mods), slot));
+            }
         }
     }
 
@@ -135,11 +132,20 @@ fn register_all_hotkeys(rt: &AppRuntime) {
         let move_mods = parse_carbon_mods(&["shift".to_string(), "alt".to_string()]);
         for sp in 1..=rt.cfg.left_opt_space_count.clamp(1, 9) {
             if let Some(kc) = mac_keycode(&sp.to_string()) {
-                unsafe { ss_register_hotkey(HK_SPACE_SWITCH_BASE + sp as u32, kc, opt_mods) };
-                unsafe { ss_register_hotkey(HK_MOVE_TO_WS_BASE + sp as u32, kc, move_mods) };
+                if unsafe { ss_register_hotkey(HK_SPACE_SWITCH_BASE + sp as u32, kc, opt_mods) } == 0 {
+                    conflicts.push(format!("space {} (⌥{})", sp, sp));
+                }
+                if unsafe { ss_register_hotkey(HK_MOVE_TO_WS_BASE + sp as u32, kc, move_mods) } == 0 {
+                    conflicts.push(format!("move to space {} (⇧⌥{})", sp, sp));
+                }
             }
         }
     }
+
+    if !conflicts.is_empty() {
+        append_log(&rt.config_dir, &format!("Hotkey conflict(s): {}", conflicts.join(", ")));
+    }
+    conflicts
 }
 
 fn refresh_menu_bar(rt: &AppRuntime) {
@@ -179,6 +185,11 @@ fn build_c_settings_model(rt: &AppRuntime) -> Box<CSettingsModel> {
         OtherAppsAction::Quit => 0,
         OtherAppsAction::Hide => 1,
         OtherAppsAction::None => 2,
+    };
+    m.extra_windows_mode = match rt.cfg.extra_windows_action {
+        ExtraWindowsAction::Keep => 0,
+        ExtraWindowsAction::Minimize => 1,
+        ExtraWindowsAction::Close => 2,
     };
     m.close_finder_on_restore = if rt.cfg.close_finder_on_restore { 1 } else { 0 };
     m.lock_space_order = if rt.cfg.lock_space_order { 1 } else { 0 };
@@ -309,10 +320,14 @@ fn open_palette_in_mode(mode: PaletteMode, initial: &str) {
     }
 }
 
-fn do_add_reminder_raw(raw_body: &str) -> Result<String, String> {
+fn do_add_reminder_raw(raw_body: &str, is_zh: bool) -> Result<String, String> {
     let parsed = parse_reminder_input(raw_body);
     if parsed.title.trim().is_empty() {
-        return Err("Reminder title cannot be empty".into());
+        return Err(if is_zh {
+            "提醒内容不能为空".into()
+        } else {
+            "Reminder title cannot be empty".into()
+        });
     }
     let c_title = CString::new(parsed.title.as_str()).map_err(|e| e.to_string())?;
     let c_list = CString::new(parsed.list_name.as_deref().unwrap_or("")).unwrap_or_default();
@@ -328,7 +343,11 @@ fn do_add_reminder_raw(raw_body: &str) -> Result<String, String> {
         )
     };
     if ok != 0 {
-        let mut msg = format!("\u{2713} Reminder added: \"{}\"", parsed.title);
+        let mut msg = if is_zh {
+            format!("\u{2713} 已添加提醒：「{}」", parsed.title)
+        } else {
+            format!("\u{2713} Reminder added: \"{}\"", parsed.title)
+        };
         if let Some(d) = parsed.human_due {
             msg.push_str(&format!(" ({})", d));
         }
@@ -339,7 +358,11 @@ fn do_add_reminder_raw(raw_body: &str) -> Result<String, String> {
     } else {
         let err_str = c_buf_to_string(&err_buf);
         Err(if err_str.is_empty() {
-            "Failed to save reminder via EventKit".into()
+            if is_zh {
+                "通过 EventKit 保存提醒失败".into()
+            } else {
+                "Failed to save reminder via EventKit".into()
+            }
         } else {
             err_str
         })
@@ -510,8 +533,10 @@ fn do_set_language(lang: UiLanguage, show_notice: bool) {
 }
 
 fn do_reload() {
-    let zh = with_runtime(|rt| {
-        rt.cfg = Config::load_or_create(&rt.config_dir);
+    let res = with_runtime(|rt| {
+        let (cfg, parse_err) = Config::load_or_create_with_status(&rt.config_dir);
+        rt.cfg = cfg;
+        rt.config_parse_error = parse_err.clone();
         rt.store = LayoutStore::new(rt.config_dir.clone(), rt.cfg.max_backups);
         rt.menu_visible = rt.cfg.show_menu_icon;
         if rt.cfg.lock_space_order {
@@ -519,20 +544,41 @@ fn do_reload() {
         }
         sync_auto_launch(rt.cfg.auto_launch);
         unsafe { ss_set_ui_language(if rt.cfg.language.is_zh() { 1 } else { 0 }) };
-        register_all_hotkeys(rt);
+        let conflicts = register_all_hotkeys(rt);
         refresh_menu_bar(rt);
         refresh_settings_sessions(rt);
-        rt.cfg.language.is_zh()
-    })
-    .unwrap_or(true);
-    show_toast(
-        if zh {
-            "\u{2713} 已重新加载 Spacemux 配置"
+        (rt.cfg.language.is_zh(), parse_err, conflicts)
+    });
+    if let Some((zh, parse_err, conflicts)) = res {
+        if parse_err.is_some() {
+            show_toast(
+                if zh {
+                    "\u{26a0} config.toml 语法错误，已备份为 config.toml.broken 并保留原文件"
+                } else {
+                    "\u{26a0} config.toml syntax error — backed up to config.toml.broken"
+                },
+                3.6,
+            );
+        } else if !conflicts.is_empty() {
+            show_toast(
+                &if zh {
+                    format!("\u{26a0} 已重载，{} 个快捷键冲突：{}", conflicts.len(), conflicts[0])
+                } else {
+                    format!("\u{26a0} Reloaded with {} hotkey conflict(s): {}", conflicts.len(), conflicts[0])
+                },
+                3.2,
+            );
         } else {
-            "\u{2713} Spacemux configuration reloaded"
-        },
-        1.6,
-    );
+            show_toast(
+                if zh {
+                    "\u{2713} 已重新加载 Spacemux 配置"
+                } else {
+                    "\u{2713} Spacemux configuration reloaded"
+                },
+                1.6,
+            );
+        }
+    }
 }
 
 extern "C" fn on_hotkey(hotkey_id: c_uint) {
@@ -605,12 +651,22 @@ extern "C" fn on_hotkey(hotkey_id: c_uint) {
     }
 }
 
+fn active_display(displays: &[engine::LiveDisplay]) -> Option<&engine::LiveDisplay> {
+    let focused_sid = unsafe { ss_focused_space_id() };
+    if focused_sid != 0 {
+        if let Some(d) = displays.iter().find(|d| d.current_space_id == focused_sid || d.space_ids.contains(&focused_sid)) {
+            return Some(d);
+        }
+    }
+    displays.first()
+}
+
 fn switch_to_space_index(space_idx: c_int) {
     if !(1..=9).contains(&space_idx) {
         return;
     }
     let displays = read_live_displays();
-    let Some(d) = displays.first() else { return };
+    let Some(d) = active_display(&displays) else { return };
     let Some(&sid) = d.space_ids.get((space_idx - 1) as usize) else { return };
     if d.current_space_id == sid {
         return;
@@ -643,7 +699,7 @@ fn move_focused_app_to_space_index(space_idx: c_int) {
         return;
     }
     let displays = read_live_displays();
-    let Some(d) = displays.first() else { return };
+    let Some(d) = active_display(&displays) else { return };
     let Some(&target_sid) = d.space_ids.get((space_idx - 1) as usize) else { return };
     let cur_sid = d.current_space_id;
     if cur_sid == 0 || cur_sid == target_sid {
@@ -659,21 +715,32 @@ fn move_focused_app_to_space_index(space_idx: c_int) {
     }) else {
         return;
     };
-    let wids: Vec<u32> = wins
-        .iter()
-        .filter(|w| w.pid == front_win.pid && w.space_id == cur_sid)
-        .map(|w| w.win_id)
-        .collect();
-    let moved = unsafe {
-        ss_move_pid_windows_to_space(
-            front_win.pid,
-            wids.as_ptr(),
-            wids.len() as c_int,
-            target_sid,
-            0,
-            250,
-        )
-    };
+    let move_timeout = if unsafe { ss_is_macos_27_3_or_newer() } != 0 { 600 } else { 300 };
+    // Try single-window move first so other windows of the same app on other Spaces stay untouched!
+    let mut moved = unsafe { ss_move_window_to_space(front_win.win_id, target_sid, move_timeout) };
+    if moved == 0 {
+        // Fallback to per-app move only if this app has no windows on other Spaces
+        let has_other_space_wins = wins
+            .iter()
+            .any(|w| w.pid == front_win.pid && w.space_id != cur_sid);
+        if !has_other_space_wins {
+            let wids: Vec<u32> = wins
+                .iter()
+                .filter(|w| w.pid == front_win.pid && w.space_id == cur_sid)
+                .map(|w| w.win_id)
+                .collect();
+            moved = unsafe {
+                ss_move_pid_windows_to_space(
+                    front_win.pid,
+                    wids.as_ptr(),
+                    wids.len() as c_int,
+                    target_sid,
+                    0,
+                    250,
+                )
+            };
+        }
+    }
     if moved != 0 {
         let zh = cfg.language.is_zh();
         let msg = if zh {
@@ -767,10 +834,20 @@ extern "C" fn on_palette_select(row_idx: c_int, cmd_held: c_int, alt_held: c_int
         PaletteAction::DeleteDirect(name) => {
             let _ = do_delete_session_by_name(&name);
         }
-        PaletteAction::AddReminder(raw_body) => match do_add_reminder_raw(&raw_body) {
-            Ok(msg) => show_toast(&msg, 2.4),
-            Err(e) => show_toast(&format!("Reminder error: {}", e), 3.2),
-        },
+        PaletteAction::AddReminder(raw_body) => {
+            let zh = is_zh_ui();
+            match do_add_reminder_raw(&raw_body, zh) {
+                Ok(msg) => show_toast(&msg, 2.4),
+                Err(e) => show_toast(
+                    &if zh {
+                        format!("提醒添加失败: {}", e)
+                    } else {
+                        format!("Reminder error: {}", e)
+                    },
+                    3.2,
+                ),
+            }
+        }
         PaletteAction::OpenSettings => do_open_settings(),
         PaletteAction::ToggleLanguage => {
             let next = if is_zh_ui() { UiLanguage::En } else { UiLanguage::Zh };
@@ -840,9 +917,17 @@ extern "C" fn on_url(url_ptr: *const c_char) {
         "reload" => do_reload(),
         "remind" => {
             if let Some(q) = params.get("q").filter(|s| !s.trim().is_empty()) {
-                match do_add_reminder_raw(q) {
+                let zh = is_zh_ui();
+                match do_add_reminder_raw(q, zh) {
                     Ok(msg) => show_toast(&msg, 2.4),
-                    Err(e) => show_toast(&format!("Reminder error: {}", e), 3.2),
+                    Err(e) => show_toast(
+                        &if zh {
+                            format!("提醒添加失败: {}", e)
+                        } else {
+                            format!("Reminder error: {}", e)
+                        },
+                        3.2,
+                    ),
                 }
             } else {
                 open_palette_in_mode(PaletteMode::Reminder, "");
@@ -1003,6 +1088,11 @@ extern "C" fn on_settings_save(model_ptr: *const CSettingsModel) {
             1 => OtherAppsAction::Hide,
             2 => OtherAppsAction::None,
             _ => OtherAppsAction::Quit,
+        };
+        rt.cfg.extra_windows_action = match m.extra_windows_mode {
+            1 => ExtraWindowsAction::Minimize,
+            2 => ExtraWindowsAction::Close,
+            _ => ExtraWindowsAction::Keep,
         };
         rt.cfg.close_finder_on_restore = m.close_finder_on_restore != 0;
         rt.cfg.lock_space_order = m.lock_space_order != 0;
@@ -1192,6 +1282,31 @@ USAGE:
     );
 }
 
+fn notify_daemon_reload() {
+    if std::env::var("SPACEMUX_CONFIG_DIR").is_ok() {
+        return;
+    }
+    let _ = Command::new("open").arg("-g").arg("spacemux://reload").status();
+}
+
+fn acquire_single_instance_lock(dir: &Path) -> Option<std::fs::File> {
+    use std::os::unix::io::AsRawFd;
+    let _ = std::fs::create_dir_all(dir);
+    let lock_path = dir.join("spacemux.lock");
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(lock_path)
+        .ok()?;
+    let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+    if rc == 0 {
+        Some(file)
+    } else {
+        None
+    }
+}
+
 fn run_cli(args: &[String]) -> i32 {
     let dir = default_config_dir();
     let cfg = Config::load_or_create(&dir);
@@ -1351,6 +1466,7 @@ fn run_cli(args: &[String]) -> i32 {
                     let count = snap.windows.len();
                     match store.upsert(name, snap, cfg.hotkeys.max_slots) {
                         Ok((slot, over)) => {
+                            notify_daemon_reload();
                             println!(
                                 "{} \"{}\" (slot: {}, {} windows)",
                                 if over { "Updated" } else { "Saved" },
@@ -1404,6 +1520,7 @@ fn run_cli(args: &[String]) -> i32 {
             };
             match store.delete(name) {
                 Ok(Some((k, _))) => {
+                    notify_daemon_reload();
                     println!("Deleted session \"{}\"", k);
                     0
                 }
@@ -1423,7 +1540,7 @@ fn run_cli(args: &[String]) -> i32 {
                 eprintln!("Usage: spacemux remind \"明天下午3点开会 #工作\"");
                 return 2;
             }
-            match do_add_reminder_raw(&body) {
+            match do_add_reminder_raw(&body, cfg.language.is_zh()) {
                 Ok(msg) => {
                     println!("{}", msg);
                     0
@@ -1452,6 +1569,7 @@ fn run_cli(args: &[String]) -> i32 {
                 eprintln!("Save error: {}", e);
                 return 1;
             }
+            notify_daemon_reload();
             println!("Imported {} session(s) into {}", count, store.store_path().display());
             0
         }
@@ -1487,7 +1605,12 @@ fn main() {
     }
 
     let config_dir = default_config_dir();
-    let cfg = Config::load_or_create(&config_dir);
+    let Some(_instance_lock) = acquire_single_instance_lock(&config_dir) else {
+        // Already running: open Settings in the existing daemon instead of launching a duplicate!
+        let _ = Command::new("open").arg("-g").arg("spacemux://settings").status();
+        return;
+    };
+    let (cfg, config_parse_error) = Config::load_or_create_with_status(&config_dir);
     let store = LayoutStore::new(config_dir.clone(), cfg.max_backups);
     let menu_visible = cfg.show_menu_icon;
 
@@ -1501,6 +1624,7 @@ fn main() {
     let rt = AppRuntime {
         config_dir,
         cfg,
+        config_parse_error,
         store,
         snap_state: SnapState::default(),
         palette_rows: Vec::new(),
@@ -1513,9 +1637,23 @@ fn main() {
     let _ = RUNTIME.set(Mutex::new(rt));
     with_runtime(|r| {
         unsafe { ss_set_ui_language(if r.cfg.language.is_zh() { 1 } else { 0 }) };
-        register_all_hotkeys(r);
+        let conflicts = register_all_hotkeys(r);
         refresh_menu_bar(r);
-        if unsafe { ss_is_macos_27_3_or_newer() } != 0 && unsafe { ss_has_accessibility_permission(0) } == 0 {
+        if r.config_parse_error.is_some() {
+            let msg = if r.cfg.language.is_zh() {
+                "\u{26a0} config.toml 语法错误，已备份为 config.toml.broken"
+            } else {
+                "\u{26a0} config.toml syntax error — backed up to config.toml.broken"
+            };
+            show_toast(msg, 4.5);
+        } else if !conflicts.is_empty() {
+            let msg = if r.cfg.language.is_zh() {
+                format!("\u{26a0} {} 个快捷键被其他应用占用：{}", conflicts.len(), conflicts[0])
+            } else {
+                format!("\u{26a0} {} hotkey conflict(s): {}", conflicts.len(), conflicts[0])
+            };
+            show_toast(&msg, 4.0);
+        } else if unsafe { ss_is_macos_27_3_or_newer() } != 0 && unsafe { ss_has_accessibility_permission(0) } == 0 {
             // Registers Spacemux under System Settings -> Recently Requested on macOS 27.3+ (no system dialog is shown).
             let _ = unsafe { ss_has_accessibility_permission(1) };
             let msg = if r.cfg.language.is_zh() {

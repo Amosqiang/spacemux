@@ -4,7 +4,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
-VERSION="${1:-0.5.3}"
+VERSION="${1:-0.5.4}"
 ARCH_LABEL="${2:-universal}"
 BIN_PATH="${3:-target/release/spacemux}"
 
@@ -23,6 +23,8 @@ fi
 cp "$BIN_PATH" "$APP_DIR/Contents/MacOS/spacemux"
 chmod +x "$APP_DIR/Contents/MacOS/spacemux"
 cp "$ROOT/assets/Info.plist" "$APP_DIR/Contents/Info.plist"
+/usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${VERSION}" "$APP_DIR/Contents/Info.plist"
+/usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${VERSION}" "$APP_DIR/Contents/Info.plist"
 cp "$ROOT/assets/AppIcon.icns" "$APP_DIR/Contents/Resources/AppIcon.icns"
 
 # Prefer a stable code-signing identity so macOS 27.3+ TCC (System & App Protection Override)

@@ -7,6 +7,16 @@ static NSPanel *g_toast_panel = nil;
 static NSTextField *g_toast_label = nil;
 static NSTimer *g_toast_timer = nil;
 
+static NSScreen *active_mouse_screen(void) {
+    NSPoint mouse = [NSEvent mouseLocation];
+    for (NSScreen *s in [NSScreen screens]) {
+        if (NSPointInRect(mouse, s.frame)) {
+            return s;
+        }
+    }
+    return [NSScreen mainScreen] ?: [NSScreen screens].firstObject;
+}
+
 void ss_show_toast(const char *message, double duration_sec) {
     if (!message) return;
     NSString *msg = [NSString stringWithUTF8String:message];
@@ -57,7 +67,7 @@ void ss_show_toast(const char *message, double duration_sec) {
         g_toast_label.stringValue = msg;
         [g_toast_label sizeToFit];
         CGFloat w = MIN(660.0, MAX(220.0, g_toast_label.frame.size.width + 44.0));
-        NSScreen *scr = [NSScreen mainScreen] ?: [NSScreen screens].firstObject;
+        NSScreen *scr = active_mouse_screen();
         NSRect sf = usable_cocoa_rect_for_screen(scr);
         NSRect frame = NSMakeRect(round(sf.origin.x + (sf.size.width - w) * 0.5), round(sf.origin.y + 64.0), w, 42.0);
         [g_toast_panel setFrame:frame display:YES];
@@ -369,7 +379,7 @@ static const CGFloat kPalFooterH = 30.0;
     CGFloat footerH = showFooter ? kPalFooterH : 0.0;
     CGFloat totalH = kPalHeaderH + listH + footerH;
 
-    NSScreen *scr = [NSScreen mainScreen] ?: [NSScreen screens].firstObject;
+    NSScreen *scr = active_mouse_screen();
     NSRect sf = usable_cocoa_rect_for_screen(scr);
     if (_anchorTopY <= 10.0) {
         _anchorTopY = round(sf.origin.y + sf.size.height * 0.76);
@@ -416,7 +426,7 @@ static const CGFloat kPalFooterH = 30.0;
 
 - (void)showInMode:(int32_t)mode withQuery:(NSString *)initialQuery {
     _mode = mode;
-    NSScreen *scr = [NSScreen mainScreen] ?: [NSScreen screens].firstObject;
+    NSScreen *scr = active_mouse_screen();
     NSRect sf = usable_cocoa_rect_for_screen(scr);
     _anchorTopY = round(sf.origin.y + sf.size.height * 0.76);
 

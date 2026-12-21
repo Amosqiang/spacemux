@@ -140,7 +140,7 @@ int32_t ss_set_window_frames_for_pid(int32_t pid, const uint32_t *win_ids, const
                     break;
                 }
             }
-            if (all_found || (double)(clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0) / 1e6 >= 120.0) {
+            if (all_found || ax_by_wid.count == 0 || (double)(clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0) / 1e6 >= 120.0) {
                 break;
             }
             usleep(15000);

@@ -219,6 +219,8 @@ static __weak SSShortcutRecorderButton *g_active_recorder = nil;
 @property(nonatomic, strong) NSTextField *lblGenSec2;
 @property(nonatomic, strong) NSTextField *lblOtherApps;
 @property(nonatomic, strong) NSPopUpButton *popOtherApps;
+@property(nonatomic, strong) NSTextField *lblExtraWins;
+@property(nonatomic, strong) NSPopUpButton *popExtraWins;
 @property(nonatomic, strong) NSButton *chkCloseFinder;
 @property(nonatomic, strong) NSButton *chkLockSpaces;
 @property(nonatomic, strong) NSTextField *lblGenSec3;
@@ -371,29 +373,35 @@ static NSView *make_group_card(NSRect frame) {
         [genView addSubview:_lblMenuTip];
 
         // Card 2: Session Restore Behavior
-        [genView addSubview:make_group_card(NSMakeRect(8, 122, 576, 118))];
-        _lblGenSec2 = make_label(@"", NSMakeRect(22, 212, 380, 20), YES);
+        [genView addSubview:make_group_card(NSMakeRect(8, 114, 576, 130))];
+        _lblGenSec2 = make_label(@"", NSMakeRect(22, 216, 380, 20), YES);
         [genView addSubview:_lblGenSec2];
-        _lblOtherApps = make_label(@"", NSMakeRect(24, 182, 224, 20), NO);
+        _lblOtherApps = make_label(@"", NSMakeRect(24, 188, 224, 20), NO);
         [genView addSubview:_lblOtherApps];
-        _popOtherApps = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(252, 178, 316, 26) pullsDown:NO];
+        _popOtherApps = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(252, 184, 316, 26) pullsDown:NO];
         [_popOtherApps addItemsWithTitles:@[@"", @"", @""]];
         [genView addSubview:_popOtherApps];
 
-        _chkCloseFinder = make_checkbox(@"", NSMakeRect(24, 152, 530, 22));
-        _chkLockSpaces = make_checkbox(@"", NSMakeRect(24, 128, 530, 22));
+        _lblExtraWins = make_label(@"", NSMakeRect(24, 160, 224, 20), NO);
+        [genView addSubview:_lblExtraWins];
+        _popExtraWins = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(252, 156, 316, 26) pullsDown:NO];
+        [_popExtraWins addItemsWithTitles:@[@"", @"", @""]];
+        [genView addSubview:_popExtraWins];
+
+        _chkCloseFinder = make_checkbox(@"", NSMakeRect(24, 134, 530, 20));
+        _chkLockSpaces = make_checkbox(@"", NSMakeRect(24, 116, 530, 20));
         [genView addSubview:_chkCloseFinder];
         [genView addSubview:_chkLockSpaces];
 
-        // Card 3: Left-Option Desktop Switcher
-        [genView addSubview:make_group_card(NSMakeRect(8, 52, 576, 60))];
-        _lblGenSec3 = make_label(@"", NSMakeRect(22, 86, 380, 20), YES);
+        // Card 3: Option Desktop Switcher
+        [genView addSubview:make_group_card(NSMakeRect(8, 46, 576, 60))];
+        _lblGenSec3 = make_label(@"", NSMakeRect(22, 80, 380, 20), YES);
         [genView addSubview:_lblGenSec3];
-        _chkLeftOpt = make_checkbox(@"", NSMakeRect(24, 60, 366, 22));
+        _chkLeftOpt = make_checkbox(@"", NSMakeRect(24, 54, 366, 22));
         [genView addSubview:_chkLeftOpt];
-        _lblLeftOptCount = make_label(@"", NSMakeRect(398, 60, 72, 20), NO);
+        _lblLeftOptCount = make_label(@"", NSMakeRect(398, 54, 72, 20), NO);
         [genView addSubview:_lblLeftOptCount];
-        _popLeftOptCount = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(474, 56, 84, 26) pullsDown:NO];
+        _popLeftOptCount = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(474, 50, 84, 26) pullsDown:NO];
         for (int i = 1; i <= 9; i++) {
             [_popLeftOptCount addItemWithTitle:[NSString stringWithFormat:@"%d", i]];
         }
@@ -622,6 +630,15 @@ static NSView *make_group_card(NSRect frame) {
         ? @[@"自动退出（释放内存，桌面最干净）", @"后台隐藏（保留未保存文档）", @"保持不动"]
         : @[@"Quit unused apps (frees RAM)", @"Hide unused apps in background", @"Leave untouched"]];
     [_popOtherApps selectItemAtIndex:oaIdx];
+
+    _lblExtraWins.stringValue = isZh ? @"会话应用的多余窗口:" : @"Extra windows of session apps:";
+    NSInteger ewIdx = _popExtraWins.indexOfSelectedItem;
+    if (ewIdx < 0 || ewIdx > 2) ewIdx = 0;
+    [_popExtraWins removeAllItems];
+    [_popExtraWins addItemsWithTitles:isZh
+        ? @[@"保持打开（安全默认）", @"最小化到程序坞", @"关闭窗口"]
+        : @[@"Keep open (safe default)", @"Minimize to Dock", @"Close window"]];
+    [_popExtraWins selectItemAtIndex:ewIdx];
 
     _chkCloseFinder.title = isZh
         ? @"切换桌面会话时自动关闭多余的访达 (Finder) 窗口"
@@ -890,6 +907,7 @@ static NSView *make_group_card(NSRect frame) {
     _chkCloseFinder.state = m->close_finder_on_restore ? NSControlStateValueOn : NSControlStateValueOff;
     _chkLockSpaces.state = m->lock_space_order ? NSControlStateValueOn : NSControlStateValueOff;
     [_popOtherApps selectItemAtIndex:(m->other_apps_mode >= 0 && m->other_apps_mode <= 2) ? m->other_apps_mode : 0];
+    [_popExtraWins selectItemAtIndex:(m->extra_windows_mode >= 0 && m->extra_windows_mode <= 2) ? m->extra_windows_mode : 0];
     _chkLeftOpt.state = m->enable_left_opt_space_switch ? NSControlStateValueOn : NSControlStateValueOff;
     int cnt = m->left_opt_space_count;
     if (cnt < 1) cnt = 1;
@@ -903,10 +921,25 @@ static NSView *make_group_card(NSRect frame) {
     [_recReload setComboValue:[NSString stringWithUTF8String:m->reload_combo]];
 
     NSString *lm = [[NSString stringWithUTF8String:m->layout_mods] lowercaseString];
-    if ([lm isEqualToString:@"ctrl+alt"]) [_popSlotMods selectItemAtIndex:1];
-    else if ([lm isEqualToString:@"alt+shift+cmd"]) [_popSlotMods selectItemAtIndex:2];
-    else if ([lm isEqualToString:@"ctrl+shift+cmd"]) [_popSlotMods selectItemAtIndex:3];
-    else [_popSlotMods selectItemAtIndex:0];
+    NSArray<NSString *> *presetSlotMods = @[@"ctrl+alt+cmd", @"ctrl+alt", @"alt+shift+cmd", @"ctrl+shift+cmd"];
+    [_popSlotMods removeAllItems];
+    [_popSlotMods addItemsWithTitles:@[
+        @"\u2303\u2325\u2318 + 1..9",
+        @"\u2303\u2325 + 1..9",
+        @"\u2325\u21e7\u2318 + 1..9",
+        @"\u2303\u21e7\u2318 + 1..9"
+    ]];
+    NSUInteger presetIdx = [presetSlotMods indexOfObject:lm];
+    if (presetIdx != NSNotFound) {
+        [_popSlotMods selectItemAtIndex:(NSInteger)presetIdx];
+    } else if (lm.length > 0) {
+        NSMenuItem *customItem = [[NSMenuItem alloc] initWithTitle:[NSString stringWithFormat:@"%@ + 1..9", lm] action:nil keyEquivalent:@""];
+        customItem.representedObject = lm;
+        [_popSlotMods.menu addItem:customItem];
+        [_popSlotMods selectItem:customItem];
+    } else {
+        [_popSlotMods selectItemAtIndex:0];
+    }
 
     _chkWindowSnap.state = m->enable_window_snap ? NSControlStateValueOn : NSControlStateValueOff;
     [_recSnapLeft setComboValue:[NSString stringWithUTF8String:m->snap_left]];
@@ -1032,6 +1065,7 @@ static NSView *make_group_card(NSRect frame) {
     out.auto_launch = (_chkAutoLaunch.state == NSControlStateValueOn) ? 1 : 0;
     out.show_menu_icon = (_chkShowMenuIcon.state == NSControlStateValueOn) ? 1 : 0;
     out.other_apps_mode = (int32_t)_popOtherApps.indexOfSelectedItem;
+    out.extra_windows_mode = (int32_t)_popExtraWins.indexOfSelectedItem;
     out.close_finder_on_restore = (_chkCloseFinder.state == NSControlStateValueOn) ? 1 : 0;
     out.lock_space_order = (_chkLockSpaces.state == NSControlStateValueOn) ? 1 : 0;
     out.enable_left_opt_space_switch = (_chkLeftOpt.state == NSControlStateValueOn) ? 1 : 0;
@@ -1040,7 +1074,12 @@ static NSView *make_group_card(NSRect frame) {
 
     NSArray<NSString *> *slotOpts = @[@"ctrl+alt+cmd", @"ctrl+alt", @"alt+shift+cmd", @"ctrl+shift+cmd"];
     NSInteger sIdx = _popSlotMods.indexOfSelectedItem;
-    NSString *lm = (sIdx >= 0 && sIdx < (NSInteger)slotOpts.count) ? slotOpts[(NSUInteger)sIdx] : @"ctrl+alt+cmd";
+    NSString *lm = @"ctrl+alt+cmd";
+    if (sIdx >= 0 && sIdx < (NSInteger)slotOpts.count) {
+        lm = slotOpts[(NSUInteger)sIdx];
+    } else if ([_popSlotMods.selectedItem.representedObject isKindOfClass:[NSString class]]) {
+        lm = _popSlotMods.selectedItem.representedObject;
+    }
     copy_nsstring(lm, out.layout_mods, sizeof(out.layout_mods));
 
     copy_nsstring(_recPalette.canonicalCombo, out.palette_combo, sizeof(out.palette_combo));

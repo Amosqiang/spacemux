@@ -1389,11 +1389,15 @@ pub fn restore_snapshot(
                         260,
                     );
                 }
+            } else {
+                // Ensure a cold-launched fullscreen-only app does not stay permanently pinned to pre_sid
+                unsafe { ss_assign_process_to_space(plan.pid, 0) };
             }
         } else {
             unsafe { ss_assign_process_to_space(plan.pid, 0) };
             let mut per_target: BTreeMap<u64, Vec<u32>> = BTreeMap::new();
             let mut all_assigned_wids: Vec<u32> = Vec::new();
+            let mut total_counts_by_target: HashMap<u64, usize> = HashMap::new();
             for (i, (row, _)) in plan.rows.iter().enumerate() {
                 if row.fullscreen {
                     continue;
@@ -1405,8 +1409,70 @@ pub fn restore_snapshot(
                     .or_else(|| target_displays.get(&1))
                     .unwrap();
                 let tsid = resolve_target_space_id(disp, row.space_index);
-                if tsid != 0 && win.space_id != tsid {
-                    per_target.entry(tsid).or_default().push(win.win_id);
+                if tsid != 0 {
+                    *total_counts_by_target.entry(tsid).or_insert(0) += 1;
+                    if win.space_id != tsid {
+                        per_target.entry(tsid).or_default().push(win.win_id);
+                    }
+                }
+            }
+            // On macOS 27.3+, teleport the majority-target group in one instant SLSProcessAssignToSpace call
+            // so CoreDock drag only needs to move the minority outlier windows.
+            if unsafe { ss_is_macos_27_3_or_newer() } != 0 && per_target.len() >= 2 {
+                if let Some((&majority_sid, &maj_cnt)) = total_counts_by_target
+                    .iter()
+                    .max_by_key(|&(_, c)| c)
+                {
+                    if maj_cnt >= 2 {
+                        let maj_wids: Vec<u32> = plan
+                            .rows
+                            .iter()
+                            .enumerate()
+                            .filter_map(|(i, (r, _))| {
+                                if r.fullscreen {
+                                    return None;
+                                }
+                                let disp = target_displays
+                                    .get(&r.display_index.max(1))
+                                    .or_else(|| target_displays.get(&1))?;
+                                if resolve_target_space_id(disp, r.space_index) == majority_sid {
+                                    plan.assigned[i].as_ref().map(|w| w.win_id)
+                                } else {
+                                    None
+                                }
+                            })
+                            .collect();
+                        if !maj_wids.is_empty()
+                            && unsafe {
+                                ss_move_pid_windows_to_space(
+                                    plan.pid,
+                                    maj_wids.as_ptr(),
+                                    maj_wids.len() as i32,
+                                    majority_sid,
+                                    0,
+                                    240,
+                                )
+                            } != 0
+                        {
+                            per_target.clear();
+                            // SLSProcessAssignToSpace moves ALL windows of this PID to majority_sid;
+                            // re-queue every non-majority window so CoreDock drag places it on its target Space.
+                            for (i, (r, _)) in plan.rows.iter().enumerate() {
+                                if r.fullscreen {
+                                    continue;
+                                }
+                                let Some(w) = &plan.assigned[i] else { continue };
+                                let disp = target_displays
+                                    .get(&r.display_index.max(1))
+                                    .or_else(|| target_displays.get(&1))
+                                    .unwrap();
+                                let tsid = resolve_target_space_id(disp, r.space_index);
+                                if tsid != 0 && tsid != majority_sid {
+                                    per_target.entry(tsid).or_default().push(w.win_id);
+                                }
+                            }
+                        }
+                    }
                 }
             }
             let mut any_per_win_failed = false;
@@ -1564,6 +1630,44 @@ pub fn restore_snapshot(
     let cur_focused_sid = unsafe { ss_focused_space_id() };
     if landing_sid != 0 && cur_focused_sid != landing_sid {
         unsafe { ss_focus_space_with_hint_pid(landing_sid, landing_idx as i32, hint_pid, 1000) };
+    }
+    // Phase 5b-resize: Any non-Finder window on landing_sid whose frame still differs (e.g. multi-Space
+    // app windows that were off-Space during Phase 3) is now visible on-Space and reachable via AX!
+    for plan in &plans {
+        if plan.bid == FINDER_BUNDLE || plan.single_space_sid.is_some() {
+            continue;
+        }
+        let mut retry_wids: Vec<u32> = Vec::new();
+        let mut retry_rects: Vec<f64> = Vec::new();
+        for (i, (row, _)) in plan.rows.iter().enumerate() {
+            if row.fullscreen || plan.frame_ok_flags[i] {
+                continue;
+            }
+            let Some(win) = &plan.assigned[i] else { continue };
+            let disp = target_displays
+                .get(&row.display_index.max(1))
+                .or_else(|| target_displays.get(&1))
+                .unwrap();
+            let tsid = resolve_target_space_id(disp, row.space_index);
+            if tsid == landing_sid {
+                let target_abs = absolute_frame(row.frame, disp.frame);
+                retry_wids.push(win.win_id);
+                retry_rects.push(target_abs.x);
+                retry_rects.push(target_abs.y);
+                retry_rects.push(target_abs.w);
+                retry_rects.push(target_abs.h);
+            }
+        }
+        if !retry_wids.is_empty() {
+            unsafe {
+                ss_set_window_frames_for_pid(
+                    plan.pid,
+                    retry_wids.as_ptr(),
+                    retry_rects.as_ptr(),
+                    retry_wids.len() as i32,
+                );
+            }
+        }
     }
     if let Some(landing_wins) = by_space.get(&landing_sid) {
         let landing_already_exact = initial_focused_sid == landing_sid

@@ -9,9 +9,9 @@
     <key>CFBundleIdentifier</key>
     <string>io.github.amosqiang.spacemux</string>
     <key>CFBundleVersion</key>
-    <string>0.5.3</string>
+    <string>0.5.4</string>
     <key>CFBundleShortVersionString</key>
-    <string>0.5.3</string>
+    <string>0.5.4</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleExecutable</key>
@@ -25,7 +25,7 @@
     <key>NSHighResolutionCapable</key>
     <true/>
     <key>NSAppleEventsUsageDescription</key>
-    <string>Spacemux uses Accessibility APIs to save and restore window positions and stacking order across macOS Spaces.</string>
+    <string>Spacemux uses Apple Events to read, target, resize, and close Finder windows when saving and restoring desktop sessions.</string>
     <key>NSRemindersFullAccessUsageDescription</key>
     <string>Spacemux creates reminders directly in Apple Reminders when you use Quick Reminder.</string>
     <key>NSRemindersUsageDescription</key>

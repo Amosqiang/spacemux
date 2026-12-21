@@ -415,9 +415,24 @@ int32_t ss_list_displays_and_spaces(CDisplaySpaceInfo *out_buf, int32_t max_coun
     return written;
 }
 
+typedef uint64_t (*SLSGetActiveSpaceFn)(int cid);
+static SLSGetActiveSpaceFn resolve_sls_get_active_space(void) {
+    static dispatch_once_t once;
+    static SLSGetActiveSpaceFn fn = NULL;
+    dispatch_once(&once, ^{
+        fn = (SLSGetActiveSpaceFn)dlsym(RTLD_DEFAULT, "SLSGetActiveSpace");
+    });
+    return fn;
+}
+
 uint64_t ss_focused_space_id(void) {
     @autoreleasepool {
         int cid = get_cid();
+        SLSGetActiveSpaceFn active_fn = resolve_sls_get_active_space();
+        if (active_fn) {
+            uint64_t active = active_fn(cid);
+            if (active != 0) return active;
+        }
         NSArray *managed = CFBridgingRelease(SLSCopyManagedDisplaySpaces(cid));
         if (managed.count > 0) {
             NSDictionary *cur = managed[0][@"Current Space"];
@@ -461,15 +476,20 @@ static void fill_c_window_info(
 }
 
 int32_t ss_list_all_windows_ex(CWindowInfo *out_buf, int32_t max_count, int32_t include_ax_docs) {
-    (void)include_ax_docs;
     if (!out_buf || max_count <= 0) return 0;
     @autoreleasepool {
         int cid = get_cid();
 
         NSMutableArray<NSNumber *> *ordered_spaces = [NSMutableArray array];
         NSMutableSet<NSNumber *> *fullscreen_spaces = [NSMutableSet set];
+        NSMutableSet<NSNumber *> *current_spaces = [NSMutableSet set];
         NSArray *managed = CFBridgingRelease(SLSCopyManagedDisplaySpaces(cid));
         for (NSDictionary *d in managed) {
+            NSDictionary *cur = d[@"Current Space"];
+            if (cur[@"id64"]) {
+                uint64_t csid = [cur[@"id64"] unsignedLongLongValue];
+                if (csid != 0) [current_spaces addObject:@(csid)];
+            }
             for (NSDictionary *sp in d[@"Spaces"]) {
                 uint64_t sid = [sp[@"id64"] unsignedLongLongValue];
                 int stype = [sp[@"type"] intValue];
@@ -481,6 +501,9 @@ int32_t ss_list_all_windows_ex(CWindowInfo *out_buf, int32_t max_count, int32_t 
                 }
             }
         }
+
+        BOOL do_ax_check = (include_ax_docs != 0 && ss_is_macos_27_3_or_newer() && AXIsProcessTrusted());
+        NSMutableDictionary<NSNumber *, NSSet<NSNumber *> *> *ax_std_by_pid = do_ax_check ? [NSMutableDictionary dictionary] : nil;
 
         NSArray<NSRunningApplication *> *running = [[NSWorkspace sharedWorkspace] runningApplications];
         NSMutableDictionary<NSNumber *, NSRunningApplication *> *app_by_pid = [NSMutableDictionary dictionary];
@@ -554,6 +577,43 @@ int32_t ss_list_all_windows_ex(CWindowInfo *out_buf, int32_t max_count, int32_t 
                     app,
                     cid
                 );
+                if (do_ax_check && ![fullscreen_spaces containsObject:sid_num] && [current_spaces containsObject:sid_num]) {
+                    NSSet<NSNumber *> *std_set = ax_std_by_pid[@(pid)];
+                    if (!std_set) {
+                        NSMutableSet<NSNumber *> *found = [NSMutableSet set];
+                        ensure_global_ax_timeout();
+                        AXUIElementRef ax_app = AXUIElementCreateApplication(pid);
+                        if (ax_app) {
+                            AXUIElementSetMessagingTimeout(ax_app, 0.12f);
+                            CFTypeRef wins_ref = NULL;
+                            if (AXUIElementCopyAttributeValue(ax_app, kAXWindowsAttribute, &wins_ref) == kAXErrorSuccess && wins_ref) {
+                                NSArray *ax_wins = CFBridgingRelease(wins_ref);
+                                for (id item in ax_wins) {
+                                    AXUIElementRef axw = (__bridge AXUIElementRef)item;
+                                    CGWindowID awid = 0;
+                                    if (_AXUIElementGetWindow(axw, &awid) == kAXErrorSuccess && awid != 0) {
+                                        CFTypeRef sub_ref = NULL;
+                                        BOOL is_std = YES;
+                                        if (AXUIElementCopyAttributeValue(axw, kAXSubroleAttribute, &sub_ref) == kAXErrorSuccess && sub_ref) {
+                                            if (CFGetTypeID(sub_ref) == CFStringGetTypeID()) {
+                                                NSString *sr = (__bridge NSString *)sub_ref;
+                                                is_std = [sr isEqualToString:(__bridge NSString *)kAXStandardWindowSubrole];
+                                            }
+                                            CFRelease(sub_ref);
+                                        }
+                                        if (is_std) [found addObject:@(awid)];
+                                    }
+                                }
+                            }
+                            CFRelease(ax_app);
+                        }
+                        std_set = found;
+                        ax_std_by_pid[@(pid)] = std_set;
+                    }
+                    if (std_set.count > 0 && ![std_set containsObject:wid_num]) {
+                        out_buf[written].is_ax_standard_on_current = 0;
+                    }
+                }
                 written++;
             }
             return written;
@@ -1230,30 +1290,38 @@ int32_t ss_focus_space_with_hint_pid(uint64_t space_id, int32_t space_index_1bas
             return 1;
         }
 
-        // Fast path 1: Zero-bleed WindowManager Space switch via invisible helper NSWindow (0 CGEventPost, 0 AX, works even on empty Spaces!)
-        if (ss_set_current_space(space_id)) {
-            CFRelease(disp_uuid);
-            return 1;
-        }
+        // Fast paths 1 & 2 rely on AppleSpacesSwitchOnActivate; skip them immediately if the user turned it off
+        // so we don't stall for 1.33s before reaching the instant symbolic hotkey path.
+        Boolean sw_ok = false;
+        Boolean sw_on_activate = CFPreferencesGetAppBooleanValue(CFSTR("AppleSpacesSwitchOnActivate"), kCFPreferencesAnyApplication, &sw_ok);
+        BOOL can_auto_swoosh = (!sw_ok || sw_on_activate);
 
-        // Fast path 2: Direct native Dock auto-swoosh via an app living exclusively on target space_id (handles Fullscreen Spaces too!)
-        if (hint_pid > 0) {
-            NSRunningApplication *hintApp = [NSRunningApplication runningApplicationWithProcessIdentifier:hint_pid];
-            if (hintApp && hintApp.bundleURL) {
-                NSWorkspaceOpenConfiguration *conf = [NSWorkspaceOpenConfiguration configuration];
-                conf.activates = YES;
-                [[NSWorkspace sharedWorkspace] openApplicationAtURL:hintApp.bundleURL
-                                                      configuration:conf
-                                                  completionHandler:nil];
-                [hintApp activateWithOptions:NSApplicationActivateIgnoringOtherApps];
+        if (can_auto_swoosh) {
+            // Fast path 1: Zero-bleed WindowManager Space switch via invisible helper NSWindow (0 CGEventPost, 0 AX, works even on empty Spaces!)
+            if (ss_set_current_space(space_id)) {
+                CFRelease(disp_uuid);
+                return 1;
+            }
 
-                BOOL switched = ss_wait_until(650.0, 15.0, ^BOOL{
-                    return SLSManagedDisplayGetCurrentSpace(cid, disp_uuid) == space_id;
-                });
-                if (switched) {
-                    ss_sleep_ms(60.0);
-                    CFRelease(disp_uuid);
-                    return 1;
+            // Fast path 2: Direct native Dock auto-swoosh via an app living exclusively on target space_id (handles Fullscreen Spaces too!)
+            if (hint_pid > 0) {
+                NSRunningApplication *hintApp = [NSRunningApplication runningApplicationWithProcessIdentifier:hint_pid];
+                if (hintApp && hintApp.bundleURL) {
+                    NSWorkspaceOpenConfiguration *conf = [NSWorkspaceOpenConfiguration configuration];
+                    conf.activates = YES;
+                    [[NSWorkspace sharedWorkspace] openApplicationAtURL:hintApp.bundleURL
+                                                          configuration:conf
+                                                      completionHandler:nil];
+                    [hintApp activateWithOptions:NSApplicationActivateIgnoringOtherApps];
+
+                    BOOL switched = ss_wait_until(650.0, 15.0, ^BOOL{
+                        return SLSManagedDisplayGetCurrentSpace(cid, disp_uuid) == space_id;
+                    });
+                    if (switched) {
+                        ss_sleep_ms(60.0);
+                        CFRelease(disp_uuid);
+                        return 1;
+                    }
                 }
             }
         }

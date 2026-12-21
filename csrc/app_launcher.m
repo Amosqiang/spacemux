@@ -592,8 +592,38 @@ int32_t ss_trigger_quick_launch(const char *target) {
             if (finder_pid > 0 && cur_sid != 0) {
                 uint32_t existing_wid = find_finder_window_on_space(finder_pid, cur_sid);
                 if (existing_wid > 0) {
-                    ss_focus_window(finder_pid, existing_wid);
-                    return 1;
+                    BOOL target_matches = YES;
+                    if (exists && isDir && ![expanded hasSuffix:@".app"]) {
+                        uint32_t fwids[32];
+                        char fpaths[32 * 384];
+                        int32_t fcount = ss_query_finder_window_targets(fwids, NULL, fpaths, 384, NULL, 0, 32);
+                        if (fcount > 0) {
+                            NSString *wantClean = [expanded stringByStandardizingPath];
+                            if ([wantClean hasSuffix:@"/"] && wantClean.length > 1) {
+                                wantClean = [wantClean substringToIndex:wantClean.length - 1];
+                            }
+                            uint32_t matched_wid = 0;
+                            for (int32_t i = 0; i < fcount; i++) {
+                                NSString *fp = [[NSString stringWithUTF8String:&fpaths[i * 384]] stringByStandardizingPath];
+                                if ([fp hasSuffix:@"/"] && fp.length > 1) {
+                                    fp = [fp substringToIndex:fp.length - 1];
+                                }
+                                if ([fp isEqualToString:wantClean] && primary_space_for_window(fwids[i]) == cur_sid) {
+                                    matched_wid = fwids[i];
+                                    break;
+                                }
+                            }
+                            if (matched_wid > 0) {
+                                ss_focus_window(finder_pid, matched_wid);
+                                return 1;
+                            }
+                            target_matches = NO;
+                        }
+                    }
+                    if (target_matches) {
+                        ss_focus_window(finder_pid, existing_wid);
+                        return 1;
+                    }
                 }
             }
 

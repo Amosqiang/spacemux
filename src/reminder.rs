@@ -130,7 +130,13 @@ pub fn parse_reminder_input_at(raw: &str, now_epoch: i64) -> ParsedReminder {
         }
     }
 
-    let due = epoch_from_local_tm(target_tm);
+    // For month/day dates without an explicit year (e.g. "1月5日" typed in December),
+    // roll forward to next year if that date has already passed today.
+    let mut due = epoch_from_local_tm(target_tm);
+    if has_day && !original.contains(&(now_tm.tm_year + 1900).to_string()) && due + 86400 <= now_epoch {
+        target_tm.tm_year += 1;
+        due = epoch_from_local_tm(target_tm);
+    }
     let norm_tm = local_tm_from_epoch(due);
     ParsedReminder {
         title: clean_title(&work, &fallback_title),
@@ -157,6 +163,16 @@ fn clean_title(s: &str, fallback: &str) -> String {
 }
 
 fn extract_relative_offset(s: &str) -> Option<(i64, String)> {
+    // Shorthand: "半小时后" / "半个小时后"
+    for kw in ["半个小时后", "半小时后"] {
+        if let Some(pos) = s.find(kw) {
+            let mut out = String::new();
+            out.push_str(&s[..pos]);
+            out.push(' ');
+            out.push_str(&s[pos + kw.len()..]);
+            return Some((1800, out));
+        }
+    }
     // Chinese patterns: `<num>分钟后`, `<num>分后`, `<num>小时后`, `<num>个小时后`, `<num>天后`
     let zh_units: &[(&str, i64)] = &[
         ("分钟后", 60),
@@ -343,10 +359,38 @@ fn extract_day_keyword(s: &str, today_wday: i32) -> Option<(i32, bool, String)> 
     None
 }
 
+fn parse_zh_hour_num(s: &str) -> Option<(usize, i32)> {
+    // Returns (byte_start_index_in_s, hour) matching trailing ASCII digits or Chinese numerals 0..=23
+    if let Some((i, _)) = s
+        .char_indices()
+        .rev()
+        .take_while(|(_, c)| c.is_ascii_digit())
+        .last()
+    {
+        if let Ok(v) = s[i..].parse::<i32>() {
+            return Some((i, v));
+        }
+    }
+    let zh_table: &[(&str, i32)] = &[
+        ("二十三", 23), ("二十二", 22), ("二十一", 21), ("二十", 20),
+        ("十九", 19), ("十八", 18), ("十七", 17), ("十六", 16), ("十五", 15),
+        ("十四", 14), ("十三", 13), ("十二", 12), ("十一", 11),
+        ("零", 0), ("一", 1), ("二", 2), ("两", 2), ("三", 3), ("四", 4),
+        ("五", 5), ("六", 6), ("七", 7), ("八", 8), ("九", 9), ("十", 10),
+    ];
+    for &(tok, val) in zh_table {
+        if let Some(stripped) = s.strip_suffix(tok) {
+            return Some((stripped.len(), val));
+        }
+    }
+    None
+}
+
 fn extract_time_of_day(s: &str, default_pm: bool) -> Option<(i32, i32, String)> {
     // Detect Chinese period hints
     let periods: &[(&str, i32)] = &[
-        ("凌晨", -1), // AM early
+        ("凌晨", -2), // midnight/early AM: 12 -> 0
+        ("半夜", -2),
         ("早上", -1),
         ("上午", -1),
         ("中午", 1),
@@ -366,42 +410,36 @@ fn extract_time_of_day(s: &str, default_pm: bool) -> Option<(i32, i32, String)> 
     for sep in ['点', '时'] {
         if let Some(sep_pos) = s.find(sep) {
             let before = &s[..sep_pos];
-            let h_start = before
-                .char_indices()
-                .rev()
-                .take_while(|(_, c)| c.is_ascii_digit())
-                .last()
-                .map(|(i, _)| i);
-            if let Some(hs) = h_start {
-                if let Ok(mut hour) = before[hs..].parse::<i32>() {
-                    if (0..=23).contains(&hour) {
-                        let after = &s[sep_pos + sep.len_utf8()..];
-                        let (min, consumed_after) = if after.starts_with('半') {
-                            (30, '半'.len_utf8())
+            if let Some((hs, mut hour)) = parse_zh_hour_num(before) {
+                if (0..=23).contains(&hour) {
+                    let after = &s[sep_pos + sep.len_utf8()..];
+                    let (min, consumed_after) = if after.starts_with('半') {
+                        (30, '半'.len_utf8())
+                    } else {
+                        let m_digits: String = after.chars().take_while(|c| c.is_ascii_digit()).collect();
+                        if !m_digits.is_empty() {
+                            let m_val = m_digits.parse::<i32>().unwrap_or(0).clamp(0, 59);
+                            let rest_m = &after[m_digits.len()..];
+                            let fen_len = if rest_m.starts_with('分') { '分'.len_utf8() } else { 0 };
+                            (m_val, m_digits.len() + fen_len)
                         } else {
-                            let m_digits: String = after.chars().take_while(|c| c.is_ascii_digit()).collect();
-                            if !m_digits.is_empty() {
-                                let m_val = m_digits.parse::<i32>().unwrap_or(0).clamp(0, 59);
-                                let rest_m = &after[m_digits.len()..];
-                                let fen_len = if rest_m.starts_with('分') { '分'.len_utf8() } else { 0 };
-                                (m_val, m_digits.len() + fen_len)
-                            } else {
-                                (0, 0)
-                            }
-                        };
-                        let pm = period_found.map(|(_, _, sign)| sign > 0).unwrap_or(default_pm);
-                        if pm && hour < 12 {
-                            hour += 12;
+                            (0, 0)
                         }
-                        let mut stripped = String::new();
-                        stripped.push_str(&s[..hs]);
-                        stripped.push(' ');
-                        stripped.push_str(&after[consumed_after..]);
-                        if let Some((kw, _, _)) = period_found {
-                            stripped = stripped.replacen(kw, " ", 1);
-                        }
-                        return Some((hour, min, stripped));
+                    };
+                    let period_sign = period_found.map(|(_, _, sign)| sign).unwrap_or(if default_pm { 1 } else { 0 });
+                    if period_sign > 0 && hour < 12 {
+                        hour += 12;
+                    } else if period_sign == -2 && hour == 12 {
+                        hour = 0;
                     }
+                    let mut stripped = String::new();
+                    stripped.push_str(&s[..hs]);
+                    stripped.push(' ');
+                    stripped.push_str(&after[consumed_after..]);
+                    if let Some((kw, _, _)) = period_found {
+                        stripped = stripped.replacen(kw, " ", 1);
+                    }
+                    return Some((hour, min, stripped));
                 }
             }
         }
@@ -515,5 +553,30 @@ mod tests {
         let tm = local_tm_from_epoch(due);
         assert_eq!(tm.tm_hour, 9);
         assert_eq!(tm.tm_min, 0);
+    }
+
+    #[test]
+    fn parses_year_wrap_midnight_and_zh_numerals() {
+        // 2026-12-21T12:00:00Z
+        let dec21 = 1_797_854_400;
+        let r = parse_reminder_input_at("1月5日交报告", dec21);
+        let due = r.due_epoch_secs.expect("due");
+        let tm = local_tm_from_epoch(due);
+        assert_eq!(tm.tm_year + 1900, 2027);
+        assert_eq!(tm.tm_mon + 1, 1);
+        assert_eq!(tm.tm_mday, 5);
+
+        let midnight = parse_reminder_input_at("明天凌晨12点重启服务", dec21);
+        let mtm = local_tm_from_epoch(midnight.due_epoch_secs.expect("due"));
+        assert_eq!(mtm.tm_hour, 0);
+
+        let zh = parse_reminder_input_at("下午三点开会", dec21);
+        let ztm = local_tm_from_epoch(zh.due_epoch_secs.expect("due"));
+        assert_eq!(ztm.tm_hour, 15);
+        assert_eq!(zh.title, "开会");
+
+        let half_hr = parse_reminder_input_at("半小时后喝水", dec21);
+        assert_eq!(half_hr.due_epoch_secs, Some(dec21 + 1800));
+        assert_eq!(half_hr.title, "喝水");
     }
 }
